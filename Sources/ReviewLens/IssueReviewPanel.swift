@@ -1,0 +1,183 @@
+import SwiftUI
+import AppKit
+import ReviewCore
+
+/// Issue list with checkboxes; selected issues can be posted as PR review comments.
+/// `embedded`: rendered inside the summary scroll view (통합 mode) instead of as its own page (리뷰 mode).
+struct IssueReviewPanel: View {
+    @EnvironmentObject var store: ReviewStore
+    var embedded = false
+    @State private var severityFilter: Severity?
+    @State private var confirmPost = false
+
+    private var visible: [AnchoredIssue] {
+        store.anchoredIssues.filter { severityFilter == nil || $0.issue.severity == severityFilter }
+    }
+
+    var body: some View {
+        if embedded {
+            content
+        } else {
+            VStack(spacing: 0) {
+                ScrollView {
+                    content.padding(24).frame(maxWidth: 900, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Divider()
+                actionBar.padding(.horizontal, 24).padding(.vertical, 10)
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            if store.result == nil {
+                Text(store.isAnalyzing ? "분석이 끝나면 문제사항이 여기에 표시됩니다." : "분석 결과가 없습니다.")
+                    .foregroundStyle(.secondary)
+            } else if store.anchoredIssues.isEmpty {
+                Text("Claude가 특별한 문제를 찾지 못했습니다.").foregroundStyle(.secondary)
+            }
+            ForEach(visible) { item in
+                IssueSelectRow(item: item)
+            }
+            if embedded && !store.anchoredIssues.isEmpty { actionBar.padding(.top, 4) }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Label("발생할 수 있는 문제 (\(store.anchoredIssues.count))", systemImage: "exclamationmark.triangle")
+                .font(embedded ? .headline : .title3.bold())
+            Spacer()
+            if !store.anchoredIssues.isEmpty {
+                Picker("", selection: $severityFilter) {
+                    Text("전체").tag(Severity?.none)
+                    ForEach(Severity.allCases, id: \.self) { s in
+                        Text("\(s.label) \(store.anchoredIssues.filter { $0.issue.severity == s }.count)").tag(Severity?.some(s))
+                    }
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                Button(allVisibleSelected ? "선택 해제" : "전체 선택") {
+                    let ids = Set(visible.map(\.id))
+                    if allVisibleSelected { store.selectedIssueIds.subtract(ids) } else { store.selectedIssueIds.formUnion(ids) }
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private var allVisibleSelected: Bool {
+        !visible.isEmpty && visible.allSatisfy { store.selectedIssueIds.contains($0.id) }
+    }
+
+    private var actionBar: some View {
+        let selected = store.selectedItems
+        let inline = selected.filter { store.isInline($0) }.count
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("선택 \(selected.count)건").font(.callout.weight(.medium))
+                if !selected.isEmpty {
+                    Text("· 코드 줄 코멘트 \(inline) · 리뷰 본문 \(selected.count - inline)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("마크다운 복사") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(store.selectedCommentsMarkdown(), forType: .string)
+                }
+                .disabled(selected.isEmpty)
+                Button {
+                    confirmPost = true
+                } label: {
+                    if store.isPosting { ProgressView().controlSize(.small).padding(.horizontal, 20) }
+                    else { Label("PR 코멘트로 등록", systemImage: "paperplane") }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selected.isEmpty || store.prURL == nil || store.isPosting)
+                .help(store.prURL == nil ? "PR 주소로 시작한 리뷰에서만 등록할 수 있습니다." : "선택한 문제를 PR 리뷰 코멘트로 등록")
+            }
+            if store.prURL == nil && !store.anchoredIssues.isEmpty {
+                Text("브랜치 비교 모드에서는 PR 코멘트를 등록할 수 없습니다. 마크다운 복사를 사용하세요.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            switch store.postResult {
+            case .success(let url, let count)?:
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("\(count)건을 등록했습니다.")
+                    if let u = URL(string: url) { Link("PR에서 보기", destination: u) }
+                }
+                .font(.callout)
+            case .failure(let msg)?:
+                Label(msg, systemImage: "xmark.octagon.fill").foregroundStyle(.red).font(.callout)
+                    .textSelection(.enabled)
+            case nil:
+                EmptyView()
+            }
+        }
+        .confirmationDialog("PR 코멘트 등록", isPresented: $confirmPost) {
+            Button("\(selected.count)건 등록") { store.postSelectedComments() }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("선택한 \(selected.count)건을 \(store.input?.title ?? "PR")에 리뷰 코멘트로 등록합니다.\n코드 줄 코멘트 \(inline)건, 리뷰 본문 \(selected.count - inline)건. 등록된 코멘트는 PR 참여자에게 보입니다.")
+        }
+    }
+}
+
+struct IssueSelectRow: View {
+    @EnvironmentObject var store: ReviewStore
+    let item: AnchoredIssue
+    @State private var editing = false
+
+    private var isSelected: Binding<Bool> {
+        Binding(
+            get: { store.selectedIssueIds.contains(item.id) },
+            set: { on in if on { store.selectedIssueIds.insert(item.id) } else { store.selectedIssueIds.remove(item.id) } }
+        )
+    }
+
+    private var draft: Binding<String> {
+        Binding(get: { store.commentBody(for: item.issue) }, set: { store.commentDrafts[item.id] = $0 })
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Toggle("", isOn: isSelected).toggleStyle(.checkbox).labelsHidden().padding(.top, 10)
+            VStack(alignment: .leading, spacing: 6) {
+                IssueCard(issue: item.issue, location: locationText) { store.navigate(to: item) }
+                HStack(spacing: 8) {
+                    if store.postedIssueIds.contains(item.id) {
+                        Label("등록됨", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+                    }
+                    Text(store.isInline(item) ? "코드 줄에 코멘트" : "리뷰 본문에 포함 (diff 밖 위치)")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(editing ? "코멘트 편집 닫기" : "코멘트 편집") { editing.toggle() }
+                        .buttonStyle(.borderless)
+                }
+                .font(.caption)
+                if editing {
+                    TextEditor(text: draft)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(minHeight: 110)
+                        .padding(4)
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                    HStack {
+                        Spacer()
+                        Button("기본값으로") { store.commentDrafts[item.id] = nil }
+                            .buttonStyle(.borderless).font(.caption)
+                    }
+                }
+            }
+        }
+        .opacity(store.postedIssueIds.contains(item.id) && !isSelected.wrappedValue ? 0.6 : 1)
+    }
+
+    private var locationText: String {
+        let line = item.issue.line.map { ":\($0)" } ?? ""
+        if case .external = item.anchor { return "\(item.issue.file)\(line)  (변경 범위 밖)" }
+        return "\(item.issue.file)\(line)"
+    }
+}

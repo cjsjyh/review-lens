@@ -1,0 +1,451 @@
+import Foundation
+import SwiftUI
+import ReviewCore
+
+enum SidebarItem: Hashable {
+    case overview
+    case file(Int)
+}
+
+enum ViewMode: String, CaseIterable, Identifiable {
+    case explain = "설명"
+    case review = "리뷰"
+    case combined = "통합"
+    var id: String { rawValue }
+    var showsExplanations: Bool { self != .review }
+    var showsIssues: Bool { self != .explain }
+}
+
+enum PostResult: Equatable {
+    case success(url: String, count: Int)
+    case failure(String)
+}
+
+struct ChatMessage: Identifiable {
+    enum Role { case user, assistant }
+    let id = UUID()
+    let role: Role
+    var text: String
+    var activity: [String] = []
+    var isError = false
+}
+
+struct AnchoredIssue: Identifiable, Hashable {
+    let issue: ReviewIssue
+    let anchor: IssueAnchor
+    var id: String { issue.id }
+}
+
+@MainActor
+final class ReviewStore: ObservableObject {
+    let id = UUID()
+
+    // Input / diff
+    @Published var input: ReviewInput?
+    @Published var isLoadingDiff = false
+    @Published var loadError: String?
+
+    // Analysis
+    @Published var result: ReviewResult?
+    @Published var isAnalyzing = false
+    @Published var analysisStartedAt: Date?
+    @Published var analysisActivity: [String] = []
+    @Published var analysisError: String?
+
+    // Navigation
+    @Published var selection: SidebarItem? = .overview
+    @Published var scrollTarget: String?
+
+    // View mode
+    @Published var viewMode: ViewMode = ViewMode(rawValue: UserDefaults.standard.string(forKey: "viewMode") ?? "") ?? .combined {
+        didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: "viewMode") }
+    }
+
+    // PR comments
+    @Published var selectedIssueIds: Set<String> = []
+    @Published var commentDrafts: [String: String] = [:] { didSet { scheduleSave() } }
+    @Published var postedIssueIds: Set<String> = []
+    @Published var isPosting = false
+    @Published var postResult: PostResult?
+
+    // Chat
+    @Published var chat: [ChatMessage] = [] { didSet { scheduleSave() } }
+    @Published var chatDraft = ""
+    @Published var isAsking = false
+    @Published var showChat = UserDefaults.standard.object(forKey: "showChat") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showChat, forKey: "showChat") }
+    }
+
+    // File list: filter + reviewed
+    @Published var fileFilterText = ""
+    @Published var fileFilterIsRegex = false
+    @Published var hiddenFilePaths: Set<String> = []     // unchecked in the file picker
+    @Published var reviewedPaths: Set<String> = [] { didSet { scheduleSave() } }
+
+    // History (this tab's record)
+    private(set) var currentRecordId: UUID? {
+        didSet { HistoryCenter.shared.markOpen(currentRecordId, replacing: oldValue) }
+    }
+
+    private(set) var sessionId: String?
+    private var analysisTask: Task<Void, Never>?
+    private var chatTask: Task<Void, Never>?
+
+    // Derived lookups, rebuilt when the result changes.
+    private(set) var notesByHunk: [String: HunkNote] = [:]
+    private(set) var anchoredIssues: [AnchoredIssue] = []
+    private(set) var issuesByLine: [String: [Int: [ReviewIssue]]] = [:]   // hunkId -> lineIndex -> issues
+    private(set) var issuesByHunk: [String: [ReviewIssue]] = [:]
+    private(set) var issuesByFile: [Int: [ReviewIssue]] = [:]               // file-level only
+    private(set) var issueCountByFile: [Int: Int] = [:]
+
+    var service: ClaudeService { AppSettings.shared.service }
+
+    /// Tab title; shows progress so running tabs are easy to spot.
+    var tabTitle: String {
+        guard let input else { return isLoadingDiff ? "불러오는 중…" : "새 리뷰" }
+        let mark = isAnalyzing ? "⏳ " : (isAsking ? "💬 " : "")
+        return mark + input.title
+    }
+
+    /// Short label for the tab bar (status is shown as an icon there).
+    var tabLabel: String {
+        guard let input else { return isLoadingDiff ? "불러오는 중…" : "새 리뷰" }
+        return input.title
+    }
+
+    /// Stops running Claude processes (tab closed).
+    func shutdown() {
+        analysisTask?.cancel()
+        chatTask?.cancel()
+        saveNow()
+        currentRecordId = nil
+    }
+
+    // MARK: - Flow
+
+    func start(_ source: ReviewSource) {
+        reset()
+        isLoadingDiff = true
+        Task {
+            do {
+                let loaded = try await DiffLoader.load(source)
+                input = loaded
+                currentRecordId = UUID()
+                isLoadingDiff = false
+                saveNow()
+                analyze()
+            } catch {
+                isLoadingDiff = false
+                loadError = error.localizedDescription
+            }
+        }
+    }
+
+    func analyze() {
+        guard let input else { return }
+        analysisTask?.cancel()
+        result = nil
+        rebuildIndex()
+        analysisError = nil
+        analysisActivity = []
+        isAnalyzing = true
+        analysisStartedAt = Date()
+        let service = self.service
+
+        analysisTask = Task {
+            do {
+                let (res, sid) = try await service.analyze(input) { [weak self] event in
+                    guard case .toolUse(let t) = event else { return }
+                    DispatchQueue.main.async { self?.analysisActivity.append(t) }
+                }
+                self.result = res
+                self.sessionId = sid
+                self.selectedIssueIds = []
+                self.commentDrafts = [:]
+                self.rebuildIndex()
+                self.saveNow()
+            } catch is CancellationError {
+                self.analysisError = "분석이 취소되었습니다."
+            } catch {
+                self.analysisError = Task.isCancelled ? "분석이 취소되었습니다." : error.localizedDescription
+            }
+            self.isAnalyzing = false
+        }
+    }
+
+    func cancelAnalysis() {
+        analysisTask?.cancel()
+    }
+
+    func reset() {
+        analysisTask?.cancel()
+        chatTask?.cancel()
+        input = nil
+        result = nil
+        loadError = nil
+        analysisError = nil
+        analysisActivity = []
+        isAnalyzing = false
+        sessionId = nil
+        selectedIssueIds = []
+        commentDrafts = [:]
+        postedIssueIds = []
+        postResult = nil
+        chat = []
+        chatDraft = ""
+        isAsking = false
+        selection = .overview
+        currentRecordId = nil
+        reviewedPaths = []
+        hiddenFilePaths = []
+        fileFilterText = ""
+        rebuildIndex()
+    }
+
+    // MARK: - History
+
+    /// Reopens a saved review exactly where it was left.
+    func open(_ record: HistoryRecord) {
+        reset()
+        input = record.makeInput()
+        currentRecordId = record.id
+        result = record.result
+        sessionId = record.sessionId
+        postedIssueIds = Set(record.postedIssueIds)
+        commentDrafts = record.commentDrafts
+        chat = record.chat.map { ChatMessage(role: $0.role == "user" ? .user : .assistant, text: $0.text, isError: $0.isError) }
+        reviewedPaths = Set(record.reviewedPaths)
+        rebuildIndex()
+    }
+
+
+    private var saveWork: DispatchWorkItem?
+
+    private func scheduleSave() {
+        guard currentRecordId != nil else { return }
+        saveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveNow() }
+        saveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    func saveNow() {
+        guard let id = currentRecordId, let input else { return }
+        var record = HistoryCenter.shared.record(id) ?? HistoryRecord(id: id, input: input)
+        record.updatedAt = Date()
+        record.result = result
+        record.sessionId = sessionId
+        record.reviewedPaths = Array(reviewedPaths).sorted()
+        record.postedIssueIds = Array(postedIssueIds).sorted()
+        record.commentDrafts = commentDrafts
+        record.chat = chat.filter { !$0.text.isEmpty }.map {
+            HistoryRecord.Chat(role: $0.role == .user ? "user" : "assistant", text: $0.text, isError: $0.isError)
+        }
+        HistoryCenter.shared.upsert(record)
+    }
+
+    // MARK: - File list
+
+    var filterError: String? {
+        guard fileFilterIsRegex, !fileFilterText.isEmpty else { return nil }
+        do { _ = try NSRegularExpression(pattern: fileFilterText); return nil }
+        catch { return "정규식 오류" }
+    }
+
+    var isFiltering: Bool { !fileFilterText.isEmpty || !hiddenFilePaths.isEmpty }
+
+    func matchesFilter(_ f: DiffFile) -> Bool {
+        if hiddenFilePaths.contains(f.path) { return false }
+        let q = fileFilterText
+        guard !q.isEmpty else { return true }
+        if fileFilterIsRegex {
+            guard let re = try? NSRegularExpression(pattern: q, options: [.caseInsensitive]) else { return true }
+            return re.firstMatch(in: f.path, range: NSRange(f.path.startIndex..., in: f.path)) != nil
+        }
+        // Plain text: every space-separated word must appear in the path.
+        return q.split(separator: " ").allSatisfy { f.path.localizedCaseInsensitiveContains($0) }
+    }
+
+    var visibleFiles: [DiffFile] { (input?.files ?? []).filter(matchesFilter) }
+
+    func isReviewed(_ f: DiffFile) -> Bool { reviewedPaths.contains(f.path) }
+
+    func setReviewed(_ f: DiffFile, _ on: Bool) {
+        if on { reviewedPaths.insert(f.path) } else { reviewedPaths.remove(f.path) }
+    }
+
+    /// Marks the file reviewed and moves to the next unreviewed visible file.
+    func markReviewedAndNext(_ f: DiffFile) {
+        setReviewed(f, true)
+        let files = visibleFiles
+        let start = files.firstIndex(where: { $0.id == f.id }) ?? -1
+        let next = files.dropFirst(start + 1).first(where: { !isReviewed($0) })
+            ?? files.first(where: { !isReviewed($0) })
+        selection = next.map { .file($0.id) } ?? .overview
+    }
+
+    // MARK: - PR comments
+
+    var prURL: String? {
+        if case .pullRequest(let url, _)? = input?.source { return url }
+        return nil
+    }
+
+    func commentBody(for issue: ReviewIssue) -> String {
+        commentDrafts[issue.id] ?? PRCommenter.defaultBody(for: issue)
+    }
+
+    func isInline(_ item: AnchoredIssue) -> Bool {
+        guard let files = input?.files else { return false }
+        return PRCommenter.inlinePosition(item.anchor, files: files) != nil
+    }
+
+    var selectedItems: [AnchoredIssue] { anchoredIssues.filter { selectedIssueIds.contains($0.id) } }
+
+    func postSelectedComments() {
+        guard let prURL, let input, !isPosting else { return }
+        let selected = selectedItems
+        guard !selected.isEmpty else { return }
+        let items = selected.map { PRCommenter.Item(issue: $0.issue, anchor: $0.anchor, body: commentBody(for: $0.issue)) }
+        let payload = PRCommenter.payload(items: items, files: input.files, commitId: input.headSha)
+        let ids = Set(selected.map(\.id))
+        isPosting = true
+        postResult = nil
+        Task {
+            do {
+                let url = try await PRCommenter.post(prURL: prURL, payload: payload)
+                postedIssueIds.formUnion(ids)
+                selectedIssueIds.subtract(ids)
+                postResult = .success(url: url, count: ids.count)
+                saveNow()
+            } catch {
+                postResult = .failure(error.localizedDescription)
+            }
+            isPosting = false
+        }
+    }
+
+    func selectedCommentsMarkdown() -> String {
+        selectedItems.map { item in
+            let loc = item.issue.file + (item.issue.line.map { ":\($0)" } ?? "")
+            return "`\(loc)`\n\n\(commentBody(for: item.issue))"
+        }.joined(separator: "\n\n---\n\n")
+    }
+
+    // MARK: - Chat
+
+    func ask(_ question: String) {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, let input, !isAsking else { return }
+        chat.append(ChatMessage(role: .user, text: q))
+        chat.append(ChatMessage(role: .assistant, text: ""))
+        let replyId = chat.last!.id
+        chatDraft = ""
+        isAsking = true
+
+        var prompt = q
+        if let where_ = currentLocationDescription() {
+            prompt = "(리뷰어가 현재 보고 있는 위치: \(where_))\n\n" + q
+        }
+        if sessionId == nil {
+            // No analysis session yet: give the diff as context.
+            let (diff, _) = DiffParser.annotatedText(input.files, maxChars: 200_000)
+            prompt = """
+            아래 변경사항(\(input.title), base \(input.baseRef) / head \(input.headRef))에 대한 리뷰어의 질문입니다. 한국어로 답하세요.
+            \(diff)
+
+            질문: \(prompt)
+            """
+        }
+
+        let service = self.service
+        let sid = sessionId
+        let cwd = input.source.repoPath
+        chatTask = Task {
+            do {
+                let (text, newSid) = try await service.ask(prompt, sessionId: sid, cwd: cwd) { [weak self] event in
+                    DispatchQueue.main.async {
+                        guard let self, let i = self.chat.firstIndex(where: { $0.id == replyId }) else { return }
+                        switch event {
+                        case .textDelta(let t): self.chat[i].text += t
+                        case .toolUse(let t): self.chat[i].activity.append(t)
+                        }
+                    }
+                }
+                DispatchQueue.main.async {
+                    if let i = self.chat.firstIndex(where: { $0.id == replyId }), !text.isEmpty {
+                        self.chat[i].text = text
+                    }
+                    if !newSid.isEmpty { self.sessionId = newSid }
+                    self.isAsking = false
+                    self.saveNow()
+                }
+            } catch {
+                let cancelled = Task.isCancelled || error is CancellationError
+                DispatchQueue.main.async {
+                    if let i = self.chat.firstIndex(where: { $0.id == replyId }) {
+                        self.chat[i].text = cancelled ? "취소되었습니다." : error.localizedDescription
+                        self.chat[i].isError = true
+                    }
+                    self.isAsking = false
+                }
+            }
+        }
+    }
+
+    func cancelChat() { chatTask?.cancel() }
+
+    /// Prefills the chat box with a reference to a piece of the diff.
+    func draftQuestion(about reference: String) {
+        showChat = true
+        chatDraft = "\(reference)\n"
+    }
+
+    private func currentLocationDescription() -> String? {
+        guard case .file(let id) = selection, let f = file(id) else { return nil }
+        return "파일 \(f.path)"
+    }
+
+    // MARK: - Lookups
+
+    func file(_ id: Int) -> DiffFile? { input?.files.first { $0.id == id } }
+
+    var externalIssues: [AnchoredIssue] {
+        anchoredIssues.filter { if case .external = $0.anchor { return true } else { return false } }
+    }
+
+    func navigate(to item: AnchoredIssue) {
+        switch item.anchor {
+        case .line(let fid, _, _), .hunk(let fid, _), .file(let fid):
+            selection = .file(fid)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.scrollTarget = "issue-\(item.id)" }
+        case .external:
+            selection = .overview
+        }
+    }
+
+    private func rebuildIndex() {
+        notesByHunk = [:]; anchoredIssues = []; issuesByLine = [:]
+        issuesByHunk = [:]; issuesByFile = [:]; issueCountByFile = [:]
+        guard let result, let files = input?.files else { return }
+        for n in result.hunkNotes { notesByHunk[n.hunkId] = n }
+        for issue in result.issues.sorted(by: { $0.severity < $1.severity }) {
+            let anchor = Anchoring.anchor(issue, in: files)
+            anchoredIssues.append(AnchoredIssue(issue: issue, anchor: anchor))
+            switch anchor {
+            case .line(let fid, let hid, let idx):
+                issuesByLine[hid, default: [:]][idx, default: []].append(issue)
+                issueCountByFile[fid, default: 0] += 1
+            case .hunk(let fid, let hid):
+                issuesByHunk[hid, default: []].append(issue)
+                issueCountByFile[fid, default: 0] += 1
+            case .file(let fid):
+                issuesByFile[fid, default: []].append(issue)
+                issueCountByFile[fid, default: 0] += 1
+            case .external:
+                break
+            }
+        }
+    }
+}
