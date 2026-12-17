@@ -3,13 +3,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release --product ReviewLens
-BIN="$(swift build -c release --show-bin-path)/ReviewLens"
+# Universal binary (Apple Silicon + Intel): build each arch, then merge with lipo.
+# -file-prefix-map keeps local source paths out of the binary.
+MAP=(-Xswiftc -file-prefix-map -Xswiftc "$PWD=.")
+for T in arm64-apple-macosx14.0 x86_64-apple-macosx14.0; do
+  swift build -c release --product ReviewLens --triple "$T" "${MAP[@]}"
+done
+mkdir -p build
+BIN="build/ReviewLens-universal"
+lipo -create .build/arm64-apple-macosx/release/ReviewLens .build/x86_64-apple-macosx/release/ReviewLens -output "$BIN"
+strip -x "$BIN"
 
 APP="build/ReviewLens.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/ReviewLens"
+mv "$BIN" "$APP/Contents/MacOS/ReviewLens"
 [ -f Resources/AppIcon.icns ] || ./scripts/make-icon.sh
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
@@ -35,5 +43,13 @@ PLIST
 
 # Ad-hoc sign so Gatekeeper lets it run locally
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+if [ "${1:-}" = "--zip" ]; then
+  VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/Info.plist")
+  ZIP="build/ReviewLens-$VERSION-macos-universal.zip"
+  rm -f "$ZIP"
+  ditto -c -k --norsrc --noextattr --noacl --keepParent "$APP" "$ZIP"
+  shasum -a 256 "$ZIP" | tee "$ZIP.sha256"
+  echo "Packaged $ZIP"
+fi
 echo "Built $APP"
 echo "Install: cp -R $APP /Applications/"

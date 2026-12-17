@@ -37,6 +37,18 @@ GUI로 코드 리뷰를 돕는 macOS 앱. 변경사항을 설명해주고, 문�
 
 모델은 기본(Claude Code 설정) · Fable · Opus · Sonnet · Haiku 중 선택합니다.
 
+## 다운로드
+
+[Releases](https://github.com/cjsjyh/review-lens/releases)에서 `ReviewLens-<버전>-macos-universal.zip` 을 받아 압축을 풀고 `ReviewLens.app` 을 `/Applications` 로 옮기세요 (Apple Silicon / Intel 공용).
+
+Apple 공증(notarization)을 받지 않은 ad-hoc 서명 앱이라 처음 실행 시 경고가 뜹니다. Finder에서 우클릭 → 열기, 또는:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/ReviewLens.app
+```
+
+실행에는 아래 요구사항의 `claude` / `gh` CLI 로그인이 필요합니다.
+
 ## 요구사항
 
 | 항목 | 용도 | 확인 / 설치 |
@@ -59,7 +71,15 @@ GUI로 코드 리뷰를 돕는 macOS 앱. 변경사항을 설명해주고, 문�
 ./scripts/build-app.sh
 ```
 
-release 빌드 → `build/ReviewLens.app` 생성 (아이콘 포함, ad-hoc 서명).
+release 빌드 → `build/ReviewLens.app` 생성 (Apple Silicon + Intel universal, 아이콘 포함, ad-hoc 서명).
+
+배포용 zip 과 SHA-256 체크섬까지 만들려면:
+
+```bash
+./scripts/build-app.sh --zip
+```
+
+→ `build/ReviewLens-<버전>-macos-universal.zip`, `.sha256`. 버전은 `scripts/build-app.sh` 의 `CFBundleShortVersionString`.
 
 ```bash
 open build/ReviewLens.app
