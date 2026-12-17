@@ -46,6 +46,10 @@ public enum Shell {
     public static var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchPaths.joined(separator: ":")
+        // The claude CLI needs USER to find its stored login; make sure the basics are always set.
+        if env["USER"] == nil { env["USER"] = NSUserName() }
+        if env["LOGNAME"] == nil { env["LOGNAME"] = NSUserName() }
+        if env["HOME"] == nil { env["HOME"] = NSHomeDirectory() }
         return env
     }
 

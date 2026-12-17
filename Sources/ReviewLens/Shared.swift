@@ -23,6 +23,29 @@ final class AppSettings: ObservableObject {
     var isCustomPrompt: Bool { reviewGuidelines != ClaudeService.defaultGuidelines }
 
     var service: ClaudeService { ClaudeService(model: model.isEmpty ? nil : model, guidelines: reviewGuidelines) }
+
+    // MARK: Claude account (from `claude auth status`)
+
+    @Published private(set) var account: ClaudeAccount?
+    @Published private(set) var accountError: String?
+    @Published private(set) var isLoadingAccount = false
+    @Published private(set) var accountCheckedAt: Date?
+
+    func refreshAccount() {
+        guard !isLoadingAccount else { return }
+        isLoadingAccount = true
+        Task {
+            do {
+                account = try await ClaudeAccount.load()
+                accountError = nil
+            } catch {
+                account = nil
+                accountError = error.localizedDescription
+            }
+            accountCheckedAt = Date()
+            isLoadingAccount = false
+        }
+    }
 }
 
 /// Saved reviews, shared by every tab so a review saved in one tab shows up in the others.

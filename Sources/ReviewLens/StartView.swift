@@ -105,6 +105,8 @@ struct StartView: View {
         VStack(alignment: .leading, spacing: 4) {
             if Shell.which("claude") == nil {
                 Label("claude CLI를 찾을 수 없습니다. Claude Code를 설치하세요.", systemImage: "exclamationmark.circle")
+            } else if let a = settings.account, !a.loggedIn {
+                Label("claude CLI가 로그인되어 있지 않습니다. 터미널에서 claude auth login 후 다시 시도하세요.", systemImage: "exclamationmark.circle")
             }
             if mode == .pr && Shell.which("gh") == nil {
                 Label("gh CLI를 찾을 수 없습니다. brew install gh 후 gh auth login 하세요.", systemImage: "exclamationmark.circle")

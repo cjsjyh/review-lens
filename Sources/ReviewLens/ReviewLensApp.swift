@@ -37,6 +37,7 @@ struct ReviewLensApp: App {
 /// One window: a tab bar on top and the selected tab's review below.
 struct WindowRoot: View {
     @StateObject private var tabs = TabsModel()
+    @EnvironmentObject var settings: AppSettings
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,6 +51,11 @@ struct WindowRoot: View {
         .environmentObject(tabs)
         .focusedSceneObject(tabs)
         .background(WindowCloseObserver { tabs.shutdownAll() })
+        .task { settings.refreshAccount() }
+        // Re-check when coming back to the app (e.g. after `claude auth login` in a terminal).
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if (settings.accountCheckedAt.map { Date().timeIntervalSince($0) > 30 } ?? true) { settings.refreshAccount() }
+        }
     }
 }
 

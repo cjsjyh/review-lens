@@ -78,7 +78,9 @@ struct TabStrip: View {
             }
             .buttonStyle(.borderless)
             .help("새 탭 (⌘T)")
-            .padding(.trailing, 6)
+            AccountChip()
+                .padding(.leading, 6)
+                .padding(.trailing, 10)
         }
         .frame(height: 32)   // window buttons are centered ~14pt from the top
         .background(WindowDragArea())

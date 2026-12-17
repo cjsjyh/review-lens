@@ -11,7 +11,7 @@ var opts: [String: String] = [:]
 var flags: Set<String> = []
 var it = CommandLine.arguments.dropFirst().makeIterator()
 while let a = it.next() {
-    if a == "--analyze" || a == "--comments-dry-run" || a == "--history-roundtrip" { flags.insert(a) } else if a.hasPrefix("--"), let v = it.next() { opts[a] = v }
+    if a == "--analyze" || a == "--comments-dry-run" || a == "--history-roundtrip" || a == "--account" { flags.insert(a) } else if a.hasPrefix("--"), let v = it.next() { opts[a] = v }
 }
 
 let source: ReviewSource
@@ -19,6 +19,15 @@ if let pr = opts["--pr"] {
     source = .pullRequest(url: pr, repoPath: opts["--repo"])
 } else if let repo = opts["--repo"], let base = opts["--base"], let target = opts["--target"] {
     source = .branches(repoPath: repo, base: base, target: target)
+} else if CommandLine.arguments.contains("--account") {
+    // Shows which account the claude CLI is signed in with.
+    do {
+        let a = try await ClaudeAccount.load()
+        print("loggedIn=\(a.loggedIn) plan=\(a.planLabel ?? "-") org=\(a.orgName ?? "-") method=\(a.authMethod ?? "-") provider=\(a.providerLabel ?? "Anthropic") emailPresent=\(a.email != nil) expires=\(a.expiresAt.map { "\($0)" } ?? "-")")
+        exit(0)
+    } catch {
+        print("error: \(error.localizedDescription)"); exit(1)
+    }
 } else {
     print("usage: review-cli --pr <url> [--repo <path>] | --repo <path> --base <b> --target <t>  [--analyze] [--model m]")
     exit(2)

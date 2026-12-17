@@ -37,6 +37,10 @@ struct PromptSettingsView: View {
                 Text("\(settings.reviewGuidelines.count)자").font(.caption).foregroundStyle(.secondary)
             }
 
+            Divider()
+            AccountDetails()
+            Divider()
+
             DisclosureGroup("항상 함께 전달되는 부분 (수정 불가)", isExpanded: $showFixedPart) {
                 Text("""
                 프롬프트 뒤에 아래 내용이 자동으로 붙습니다. 화면에 설명과 문제 위치를 정확히 표시하기 위해 필요한 부분입니다.
@@ -52,6 +56,7 @@ struct PromptSettingsView: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 640, minHeight: 520)
+        .task { settings.refreshAccount() }
+        .frame(minWidth: 640, minHeight: 680)
     }
 }
