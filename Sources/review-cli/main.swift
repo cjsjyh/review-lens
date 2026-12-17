@@ -11,7 +11,36 @@ var opts: [String: String] = [:]
 var flags: Set<String> = []
 var it = CommandLine.arguments.dropFirst().makeIterator()
 while let a = it.next() {
-    if a == "--analyze" || a == "--comments-dry-run" || a == "--history-roundtrip" || a == "--account" { flags.insert(a) } else if a.hasPrefix("--"), let v = it.next() { opts[a] = v }
+    if a == "--analyze" || a == "--comments-dry-run" || a == "--history-roundtrip" || a == "--account" || a == "--payload-demo" { flags.insert(a) } else if a.hasPrefix("--"), let v = it.next() { opts[a] = v }
+}
+
+if CommandLine.arguments.contains("--payload-demo") {
+    // Builds a review payload from a tiny synthetic diff, for checking --event / --body handling.
+    let diff = "diff --git a/a.kt b/a.kt\n--- a/a.kt\n+++ b/a.kt\n@@ -1,2 +1,3 @@\n fun a() {\n+    call()\n }\n"
+    let files = DiffParser.parse(diff)
+    let json = #"[{"severity":"high","title":"inline","file":"a.kt","line":2,"description":"d"},{"severity":"low","title":"outside","file":"b.kt","line":9,"description":"e"}]"#
+    let issues = try! JSONDecoder().decode([ReviewIssue].self, from: Data(json.utf8))
+    let items = issues.map { PRCommenter.Item(issue: $0, anchor: Anchoring.anchor($0, in: files), body: "BODY:\($0.title)") }
+    let event = opts["--event"].flatMap(ReviewEvent.init(rawValue:)) ?? .comment
+    let p = PRCommenter.payload(items: items, files: files, commitId: "abc", body: opts["--body"], event: event)
+    let data = try! JSONSerialization.data(withJSONObject: p, options: [.prettyPrinted, .sortedKeys])
+    print(String(decoding: data, as: UTF8.self))
+    exit(0)
+}
+
+if let path = opts["--markdown"] {
+    // Prints how a Markdown answer is split into blocks, for checking the chat renderer.
+    let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+    for b in Markdown.blocks(text) {
+        switch b {
+        case .paragraph(let s): print("P: \(Markdown.inline(s).replacingOccurrences(of: "\n", with: "⏎"))")
+        case .heading(let l, let s): print("H\(l): \(s)")
+        case .code(let lang, let s): print("CODE[\(lang)]: \(s.replacingOccurrences(of: "\n", with: "⏎"))")
+        case .rule: print("RULE")
+        case .table(let h, let a, let rows): print("TABLE \(h) \(a)"); rows.forEach { print("  \($0)") }
+        }
+    }
+    exit(0)
 }
 
 if let path = opts["--highlight"] {

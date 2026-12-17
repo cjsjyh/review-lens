@@ -95,18 +95,18 @@ struct IssueReviewPanel: View {
                     else { Label("PR 코멘트로 등록", systemImage: "paperplane") }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selected.isEmpty || store.prURL == nil || store.isPosting)
-                .help(store.prURL == nil ? "PR 주소로 시작한 리뷰에서만 등록할 수 있습니다." : "선택한 문제를 PR 리뷰 코멘트로 등록")
+                .disabled(store.prURL == nil || store.isPosting)
+                .help(store.prURL == nil ? "PR 주소로 시작한 리뷰에서만 등록할 수 있습니다." : "메인 코멘트·리뷰 종류·코드 코멘트를 확인하고 등록")
             }
             if store.prURL == nil && !store.anchoredIssues.isEmpty {
                 Text("브랜치 비교 모드에서는 PR 코멘트를 등록할 수 없습니다. 마크다운 복사를 사용하세요.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             switch store.postResult {
-            case .success(let url, let count)?:
+            case .success(let url, let count, let event)?:
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text("\(count)건을 등록했습니다.")
+                    Text(count > 0 ? "\(event.label) 리뷰를 등록했습니다. (코멘트 \(count)건)" : "\(event.label) 리뷰를 등록했습니다.")
                     if let u = URL(string: url) { Link("PR에서 보기", destination: u) }
                 }
                 .font(.callout)
@@ -117,11 +117,8 @@ struct IssueReviewPanel: View {
                 EmptyView()
             }
         }
-        .confirmationDialog("PR 코멘트 등록", isPresented: $confirmPost) {
-            Button("\(selected.count)건 등록") { store.postSelectedComments() }
-            Button("취소", role: .cancel) {}
-        } message: {
-            Text("선택한 \(selected.count)건을 \(store.input?.title ?? "PR")에 리뷰 코멘트로 등록합니다.\n코드 줄 코멘트 \(inline)건, 리뷰 본문 \(selected.count - inline)건. 등록된 코멘트는 PR 참여자에게 보입니다.")
+        .sheet(isPresented: $confirmPost) {
+            PostReviewSheet().environmentObject(store)
         }
     }
 }
@@ -179,5 +176,122 @@ struct IssueSelectRow: View {
         let line = item.issue.line.map { ":\($0)" } ?? ""
         if case .external = item.anchor { return "\(item.issue.file)\(line)  (변경 범위 밖)" }
         return "\(item.issue.file)\(line)"
+    }
+}
+
+/// Final check before posting: review type, main comment, and every selected comment, all editable.
+struct PostReviewSheet: View {
+    @EnvironmentObject var store: ReviewStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var event: ReviewEvent = .comment
+
+    private var body_: Binding<String> {
+        Binding(get: { store.reviewBodyDraft ?? PRCommenter.defaultReviewBody(count: store.selectedItems.count) },
+                set: { store.reviewBodyDraft = $0 })
+    }
+
+    private var canPost: Bool {
+        event == .approve || !store.selectedItems.isEmpty
+            || !body_.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        let selected = store.selectedItems
+        let inline = selected.filter { store.isInline($0) }
+        let general = selected.filter { !store.isInline($0) }
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("PR 리뷰 등록").font(.title3.bold())
+                Text(store.input?.title ?? store.prURL ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("리뷰 종류").font(.headline)
+                        Picker("", selection: $event) {
+                            ForEach(ReviewEvent.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.radioGroup)
+                        .labelsHidden()
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("메인 코멘트").font(.headline)
+                            Spacer()
+                            Button("기본값으로") { store.reviewBodyDraft = nil }
+                                .buttonStyle(.borderless).font(.caption)
+                                .disabled(store.reviewBodyDraft == nil)
+                        }
+                        editor(body_, minHeight: 90)
+                        if !general.isEmpty {
+                            Text("코드 줄에 달 수 없는 \(general.count)건은 메인 코멘트 아래에 이어서 붙습니다.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if !selected.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("코멘트 \(selected.count)건 · 코드 줄 \(inline.count) · 메인 코멘트에 포함 \(general.count)")
+                                .font(.headline)
+                            ForEach(inline + general) { item in commentEditor(item) }
+                        }
+                    } else {
+                        Text("선택한 문제사항이 없습니다. 메인 코멘트만 등록됩니다.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(16)
+            }
+            Divider()
+            HStack {
+                Text("등록된 리뷰는 PR 참여자에게 보입니다.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("\(event.label)로 등록") {
+                    store.postReview(body: body_.wrappedValue, event: event)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(event == .requestChanges ? .red : event == .approve ? .green : .accentColor)
+                .disabled(!canPost)
+            }
+            .padding(16)
+        }
+        .frame(minWidth: 680, idealWidth: 760, minHeight: 520, idealHeight: 720)
+    }
+
+    private func editor(_ text: Binding<String>, minHeight: CGFloat) -> some View {
+        TextEditor(text: text)
+            .font(.system(size: 12, design: .monospaced))
+            .scrollContentBackground(.hidden)
+            .padding(6)
+            .frame(minHeight: minHeight)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+    }
+
+    private func commentEditor(_ item: AnchoredIssue) -> some View {
+        let draft = Binding(get: { store.commentBody(for: item.issue) },
+                            set: { store.commentDrafts[item.id] = $0 })
+        let line = item.issue.line.map { ":\($0)" } ?? ""
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                SeverityTag(severity: item.issue.severity)
+                Text("\(item.issue.file)\(line)").font(.caption.monospaced()).lineLimit(1).truncationMode(.head)
+                Text(store.isInline(item) ? "코드 줄" : "메인 코멘트에 포함")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Button("기본값으로") { store.commentDrafts[item.id] = nil }
+                    .buttonStyle(.borderless).font(.caption)
+                    .disabled(store.commentDrafts[item.id] == nil)
+                Button { store.selectedIssueIds.remove(item.id) } label: { Image(systemName: "xmark.circle") }
+                    .buttonStyle(.borderless).help("이 코멘트는 등록하지 않음")
+            }
+            editor(draft, minHeight: 100)
+        }
     }
 }

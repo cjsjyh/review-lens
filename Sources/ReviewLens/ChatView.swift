@@ -1,9 +1,11 @@
 import SwiftUI
+import AppKit
 import ReviewCore
 
 struct ChatView: View {
     @EnvironmentObject var store: ReviewStore
     @FocusState private var inputFocused: Bool
+    @State private var keyMonitor: Any?
 
     private let suggestions = [
         "이 PR에서 가장 위험한 변경은 무엇인가요?",
@@ -70,10 +72,12 @@ struct ChatView: View {
 
     private var inputArea: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            TextField("질문을 입력하세요 (⌘↩ 전송)", text: $store.chatDraft, axis: .vertical)
+            TextField("질문을 입력하세요 (⇧↩ 줄바꿈, ⌘↩ 전송)", text: $store.chatDraft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(2...8)
                 .focused($inputFocused)
+                .onAppear(perform: installNewlineMonitor)
+                .onDisappear(perform: removeNewlineMonitor)
                 .padding(8)
                 .background(.background, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
@@ -94,6 +98,27 @@ struct ChatView: View {
             }
         }
         .padding(12)
+    }
+
+    /// A vertical TextField on macOS ignores Shift+Return; only Option+Return adds a line.
+    /// While the question box is focused, turn Shift+Return into a newline at the cursor.
+    private func installNewlineMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard inputFocused,
+                  event.keyCode == 36 || event.keyCode == 76,               // Return / keypad Enter
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .shift,
+                  let editor = event.window?.firstResponder as? NSTextView,
+                  !editor.hasMarkedText()                                     // let the IME finish composing
+            else { return event }
+            editor.insertNewlineIgnoringFieldEditor(nil)
+            return nil
+        }
+    }
+
+    private func removeNewlineMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
     }
 }
 
@@ -116,10 +141,7 @@ struct MessageBubble: View {
             if message.text.isEmpty && isStreaming {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("생각 중…").font(.caption).foregroundStyle(.secondary) }
             } else {
-                Text(rendered)
-                    .textSelection(.enabled)
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
+                content
                     .padding(10)
                     .background(bubbleColor, in: RoundedRectangle(cornerRadius: 10))
                     .foregroundStyle(message.isError ? .red : .primary)
@@ -132,9 +154,15 @@ struct MessageBubble: View {
         message.role == .user ? Color.accentColor.opacity(0.15) : Color.gray.opacity(0.1)
     }
 
-    private var rendered: AttributedString {
-        (try? AttributedString(markdown: message.text,
-                               options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(message.text)
+    @ViewBuilder
+    private var content: some View {
+        if message.role == .assistant && !message.isError {
+            MarkdownView(text: message.text)
+        } else {
+            Text(message.text)
+                .textSelection(.enabled)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

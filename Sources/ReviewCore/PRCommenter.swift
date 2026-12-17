@@ -1,6 +1,21 @@
 import Foundation
 
-/// Posts selected issues to a PR as one review (event COMMENT) with inline comments.
+/// GitHub review type.
+public enum ReviewEvent: String, CaseIterable, Sendable {
+    case comment = "COMMENT"
+    case approve = "APPROVE"
+    case requestChanges = "REQUEST_CHANGES"
+
+    public var label: String {
+        switch self {
+        case .comment: return "코멘트"
+        case .approve: return "승인 (Approve)"
+        case .requestChanges: return "변경 요청 (Request changes)"
+        }
+    }
+}
+
+/// Posts selected issues to a PR as one review with inline comments.
 public enum PRCommenter {
     public struct Item {
         public let issue: ReviewIssue
@@ -14,10 +29,12 @@ public enum PRCommenter {
     public enum PostError: LocalizedError {
         case notAPullRequest
         case nothingSelected
+        case bodyRequired
         public var errorDescription: String? {
             switch self {
             case .notAPullRequest: return "PR 주소로 시작한 리뷰에서만 코멘트를 등록할 수 있습니다."
             case .nothingSelected: return "등록할 문제사항을 선택하세요."
+            case .bodyRequired: return "메인 코멘트를 입력하거나 코멘트를 하나 이상 선택하세요."
             }
         }
     }
@@ -56,8 +73,15 @@ public enum PRCommenter {
         }
     }
 
-    /// GitHub "create review" payload. Issues that can't sit on a diff line go into the review body.
-    public static func payload(items: [Item], files: [DiffFile], commitId: String?) -> [String: Any] {
+    /// Default main comment of the review.
+    public static func defaultReviewBody(count: Int) -> String {
+        count > 0 ? "🔍 ReviewLens(Claude) 리뷰: 지적사항 \(count)건" : ""
+    }
+
+    /// GitHub "create review" payload. Issues that can't sit on a diff line go into the review body,
+    /// after the main comment (`body`; nil uses `defaultReviewBody`).
+    public static func payload(items: [Item], files: [DiffFile], commitId: String?,
+                               body mainBody: String? = nil, event: ReviewEvent = .comment) -> [String: Any] {
         var comments: [[String: Any]] = []
         var general: [String] = []
         for item in items {
@@ -68,9 +92,11 @@ public enum PRCommenter {
                 general.append("#### `\(loc)`\n\(item.body)")
             }
         }
-        var body = "🔍 ReviewLens(Claude) 리뷰: 지적사항 \(items.count)건"
-        if !general.isEmpty { body += "\n\n" + general.joined(separator: "\n\n---\n\n") }
-        var p: [String: Any] = ["event": "COMMENT", "body": body, "comments": comments]
+        var body = (mainBody ?? defaultReviewBody(count: items.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !general.isEmpty {
+            body += (body.isEmpty ? "" : "\n\n") + general.joined(separator: "\n\n---\n\n")
+        }
+        var p: [String: Any] = ["event": event.rawValue, "body": body, "comments": comments]
         if let commitId, !commitId.isEmpty { p["commit_id"] = commitId }
         return p
     }
@@ -78,6 +104,12 @@ public enum PRCommenter {
     /// Posts the review via `gh api`. Returns the review URL.
     public static func post(prURL: String, payload: [String: Any]) async throws -> String {
         guard let ref = PRReference.parse(prURL) else { throw PostError.notAPullRequest }
+        // GitHub rejects a COMMENT / REQUEST_CHANGES review with neither body nor comments.
+        let body = (payload["body"] as? String) ?? ""
+        let comments = (payload["comments"] as? [Any]) ?? []
+        if payload["event"] as? String != ReviewEvent.approve.rawValue, body.isEmpty, comments.isEmpty {
+            throw PostError.bodyRequired
+        }
         let data = try JSONSerialization.data(withJSONObject: payload)
         let out = try await Shell.check("gh", [
             "api", "--hostname", ref.host, "--method", "POST",

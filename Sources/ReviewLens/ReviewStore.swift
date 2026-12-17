@@ -17,7 +17,7 @@ enum ViewMode: String, CaseIterable, Identifiable {
 }
 
 enum PostResult: Equatable {
-    case success(url: String, count: Int)
+    case success(url: String, count: Int, event: ReviewEvent)
     case failure(String)
 }
 
@@ -87,6 +87,8 @@ final class ReviewStore: ObservableObject {
     @Published var commentDrafts: [String: String] = [:] { didSet { scheduleSave() } }
     @Published var postedIssueIds: Set<String> = []
     @Published var isPosting = false
+    /// Main review comment typed in the post sheet; nil = the default text.
+    @Published var reviewBodyDraft: String?
     @Published var postResult: PostResult?
 
     // Chat
@@ -184,6 +186,7 @@ final class ReviewStore: ObservableObject {
                 self.sessionId = sid
                 self.selectedIssueIds = []
                 self.commentDrafts = [:]
+                self.reviewBodyDraft = nil
                 self.rebuildIndex()
                 self.saveNow()
             } catch is CancellationError {
@@ -211,6 +214,7 @@ final class ReviewStore: ObservableObject {
         sessionId = nil
         selectedIssueIds = []
         commentDrafts = [:]
+        reviewBodyDraft = nil
         postedIssueIds = []
         postResult = nil
         chat = []
@@ -324,12 +328,13 @@ final class ReviewStore: ObservableObject {
 
     var selectedItems: [AnchoredIssue] { anchoredIssues.filter { selectedIssueIds.contains($0.id) } }
 
-    func postSelectedComments() {
+    /// Posts the selected issues as one review with the given main comment and review type.
+    func postReview(body: String, event: ReviewEvent) {
         guard let prURL, let input, !isPosting else { return }
         let selected = selectedItems
-        guard !selected.isEmpty else { return }
         let items = selected.map { PRCommenter.Item(issue: $0.issue, anchor: $0.anchor, body: commentBody(for: $0.issue)) }
-        let payload = PRCommenter.payload(items: items, files: input.files, commitId: input.headSha)
+        let payload = PRCommenter.payload(items: items, files: input.files, commitId: input.headSha,
+                                          body: body, event: event)
         let ids = Set(selected.map(\.id))
         isPosting = true
         postResult = nil
@@ -338,7 +343,8 @@ final class ReviewStore: ObservableObject {
                 let url = try await PRCommenter.post(prURL: prURL, payload: payload)
                 postedIssueIds.formUnion(ids)
                 selectedIssueIds.subtract(ids)
-                postResult = .success(url: url, count: ids.count)
+                postResult = .success(url: url, count: ids.count, event: event)
+                reviewBodyDraft = nil
                 saveNow()
             } catch {
                 postResult = .failure(error.localizedDescription)
