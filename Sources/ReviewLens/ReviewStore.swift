@@ -41,8 +41,29 @@ final class ReviewStore: ObservableObject {
     let id = UUID()
 
     // Input / diff
-    @Published var input: ReviewInput?
+    @Published var input: ReviewInput? { didSet { syntaxCache = [:] } }
     @Published var isLoadingDiff = false
+
+    /// Syntax tokens per hunk id → line id. Not published: filled lazily while rendering.
+    private var syntaxCache: [String: [Int: [SyntaxToken]]] = [:]
+
+    func syntaxTokens(file: DiffFile, hunk: Hunk) -> [Int: [SyntaxToken]] {
+        if let cached = syntaxCache[hunk.id] { return cached }
+        var out: [Int: [SyntaxToken]] = [:]
+        if let lang = SyntaxLanguage.forPath(file.path) {
+            // Highlight the old and new sides separately so a block comment opened on one
+            // side doesn't bleed into the other.
+            for side in [LineKind.deleted, .added] {
+                let lines = hunk.lines.filter { $0.kind == .context || $0.kind == side }
+                let tokens = SyntaxHighlighter.highlight(lines: lines.map(\.text), language: lang)
+                for (l, t) in zip(lines, tokens) where l.kind == side || side == .added {
+                    out[l.id] = t
+                }
+            }
+        }
+        syntaxCache[hunk.id] = out
+        return out
+    }
     @Published var loadError: String?
 
     // Analysis

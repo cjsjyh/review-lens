@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import ReviewCore
 
 /// One file's diff with Claude's per-hunk explanations and inline issue markers.
@@ -122,8 +123,8 @@ struct FileDiffView: View {
             .padding(.top, 10)
         case .note(let h):
             HunkNoteView(hunk: h, file: file, note: store.notesByHunk[h.id], analyzing: store.isAnalyzing)
-        case .line(_, let l, let sev):
-            LineRow(line: l, issueSeverity: sev)
+        case .line(let h, let l, let sev):
+            LineRow(line: l, issueSeverity: sev, tokens: store.syntaxTokens(file: file, hunk: h)[l.id] ?? [])
         }
     }
 }
@@ -168,6 +169,7 @@ struct HunkNoteView: View {
 struct LineRow: View {
     let line: DiffLine
     let issueSeverity: Severity?
+    var tokens: [SyntaxToken] = []
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -183,7 +185,7 @@ struct LineRow: View {
             Text(marker)
                 .frame(width: 18)
                 .foregroundStyle(markerColor)
-            Text(line.text.isEmpty ? " " : line.text)
+            Text(highlighted)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -191,6 +193,12 @@ struct LineRow: View {
         .font(.system(size: 12, design: .monospaced))
         .padding(.vertical, 1)
         .background(background)
+    }
+
+    private var highlighted: AttributedString {
+        if line.text.isEmpty { return AttributedString(" ") }
+        if line.kind == .meta { return AttributedString(line.text) }
+        return SyntaxPalette.attributed(line.text, tokens: tokens)
     }
 
     private var marker: String {
@@ -206,5 +214,58 @@ struct LineRow: View {
         case .meta: return .gray.opacity(0.08)
         case .context: return .clear
         }
+    }
+}
+
+/// Xcode-like colors that adapt to light and dark appearance.
+enum SyntaxPalette {
+    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
+        func ns(_ hex: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                    blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? ns(dark) : ns(light)
+        })
+    }
+
+    static let keyword = dynamic(0x9B2393, 0xFC5FA3)
+    static let string = dynamic(0xC41A16, 0xFC6A5D)
+    static let comment = dynamic(0x5D6C79, 0x7F8C98)
+    static let number = dynamic(0x1C00CF, 0xD0BF69)
+    static let type = dynamic(0x0B4F79, 0x5DD8FF)
+    static let function = dynamic(0x326D74, 0x67B7A4)
+    static let attribute = dynamic(0x815F03, 0xFD8F3F)
+    static let constant = dynamic(0x6C36A9, 0xA167E6)
+
+    static func color(_ kind: SyntaxKind) -> Color {
+        switch kind {
+        case .keyword: return keyword
+        case .string: return string
+        case .comment: return comment
+        case .number: return number
+        case .type: return type
+        case .function: return function
+        case .attribute: return attribute
+        case .constant: return constant
+        }
+    }
+
+    static func attributed(_ text: String, tokens: [SyntaxToken]) -> AttributedString {
+        guard !tokens.isEmpty else { return AttributedString(text) }
+        let ns = text as NSString
+        var out = AttributedString()
+        var pos = 0
+        for t in tokens where t.start >= pos && t.start + t.length <= ns.length {
+            if t.start > pos { out += AttributedString(ns.substring(with: NSRange(location: pos, length: t.start - pos))) }
+            var piece = AttributedString(ns.substring(with: NSRange(location: t.start, length: t.length)))
+            piece.foregroundColor = color(t.kind)
+            if t.kind == .keyword { piece.font = .system(size: 12, weight: .semibold, design: .monospaced) }
+            if t.kind == .comment { piece.font = .system(size: 12, design: .monospaced).italic() }
+            out += piece
+            pos = t.start + t.length
+        }
+        if pos < ns.length { out += AttributedString(ns.substring(from: pos)) }
+        return out
     }
 }

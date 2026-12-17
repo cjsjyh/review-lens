@@ -14,6 +14,19 @@ while let a = it.next() {
     if a == "--analyze" || a == "--comments-dry-run" || a == "--history-roundtrip" || a == "--account" { flags.insert(a) } else if a.hasPrefix("--"), let v = it.next() { opts[a] = v }
 }
 
+if let path = opts["--highlight"] {
+    // Prints each line of a file with its syntax tokens, for checking the highlighter.
+    guard let lang = SyntaxLanguage.forPath(path) else { print("no language for \(path)"); exit(1) }
+    let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+    let lines = text.components(separatedBy: "\n")
+    for (n, (line, toks)) in zip(lines, SyntaxHighlighter.highlight(lines: lines, language: lang)).enumerated() {
+        let ns = line as NSString
+        let desc = toks.map { "\($0.kind.rawValue):\(ns.substring(with: NSRange(location: $0.start, length: $0.length)))" }
+        print("\(n + 1)\t\(desc.joined(separator: " | "))")
+    }
+    exit(0)
+}
+
 let source: ReviewSource
 if let pr = opts["--pr"] {
     source = .pullRequest(url: pr, repoPath: opts["--repo"])
