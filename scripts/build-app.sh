@@ -48,7 +48,7 @@ if [ "${1:-}" = "--zip" ]; then
   ZIP="build/ReviewLens-$VERSION-macos-universal.zip"
   rm -f "$ZIP"
   ditto -c -k --norsrc --noextattr --noacl --keepParent "$APP" "$ZIP"
-  shasum -a 256 "$ZIP" | tee "$ZIP.sha256"
+  (cd build && shasum -a 256 "$(basename "$ZIP")") | tee "$ZIP.sha256"
   echo "Packaged $ZIP"
 fi
 echo "Built $APP"
