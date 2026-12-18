@@ -34,7 +34,9 @@ struct ChatView: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if store.chat.isEmpty { emptyState }
                         ForEach(store.chat) { msg in
+                            // Equatable: finished answers are not redrawn while a new one streams in.
                             MessageBubble(message: msg, isStreaming: store.isAsking && msg.id == store.chat.last?.id)
+                                .equatable()
                                 .id(msg.id)
                         }
                     }
@@ -122,7 +124,7 @@ struct ChatView: View {
     }
 }
 
-struct MessageBubble: View {
+struct MessageBubble: View, Equatable {
     let message: ChatMessage
     let isStreaming: Bool
 

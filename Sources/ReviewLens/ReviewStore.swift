@@ -21,13 +21,41 @@ enum PostResult: Equatable {
     case failure(String)
 }
 
-struct ChatMessage: Identifiable {
+struct ChatMessage: Identifiable, Equatable {
     enum Role { case user, assistant }
     let id = UUID()
     let role: Role
     var text: String
     var activity: [String] = []
     var isError = false
+}
+
+/// Collects streamed Claude events off the main thread until the UI picks them up.
+final class StreamBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text = ""
+    private var activity: [String] = []
+    private var flushScheduled = false
+
+    /// Adds an event. Returns true when the caller should schedule a flush (none pending yet).
+    func add(_ event: ClaudeEvent) -> Bool {
+        lock.withLock {
+            switch event {
+            case .textDelta(let t): text += t
+            case .toolUse(let t): activity.append(t)
+            }
+            if flushScheduled { return false }
+            flushScheduled = true
+            return true
+        }
+    }
+
+    func take() -> (String, [String]) {
+        lock.withLock {
+            defer { text = ""; activity = []; flushScheduled = false }
+            return (text, activity)
+        }
+    }
 }
 
 struct AnchoredIssue: Identifiable, Hashable {
@@ -389,18 +417,28 @@ final class ReviewStore: ObservableObject {
         let service = self.service
         let sid = sessionId
         let cwd = input.source.repoPath
+        // Streamed deltas arrive many times a second. Applying each one to `chat` invalidates every
+        // view observing the store and re-lays out all earlier answers, which froze the app once a
+        // long answer was on screen. Buffer them and apply at most ~10 times a second.
+        let buffer = StreamBuffer()
+        let flush: () -> Void = { [weak self] in
+            let (text, activity) = buffer.take()
+            guard let self, !(text.isEmpty && activity.isEmpty),
+                  let i = self.chat.firstIndex(where: { $0.id == replyId }) else { return }
+            var msg = self.chat[i]
+            msg.text += text
+            msg.activity += activity
+            self.chat[i] = msg
+        }
         chatTask = Task {
             do {
-                let (text, newSid) = try await service.ask(prompt, sessionId: sid, cwd: cwd) { [weak self] event in
-                    DispatchQueue.main.async {
-                        guard let self, let i = self.chat.firstIndex(where: { $0.id == replyId }) else { return }
-                        switch event {
-                        case .textDelta(let t): self.chat[i].text += t
-                        case .toolUse(let t): self.chat[i].activity.append(t)
-                        }
+                let (text, newSid) = try await service.ask(prompt, sessionId: sid, cwd: cwd) { event in
+                    if buffer.add(event) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { flush() }
                     }
                 }
                 DispatchQueue.main.async {
+                    flush()
                     if let i = self.chat.firstIndex(where: { $0.id == replyId }), !text.isEmpty {
                         self.chat[i].text = text
                     }
@@ -411,6 +449,7 @@ final class ReviewStore: ObservableObject {
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
                 DispatchQueue.main.async {
+                    flush()
                     if let i = self.chat.firstIndex(where: { $0.id == replyId }) {
                         self.chat[i].text = cancelled ? "취소되었습니다." : error.localizedDescription
                         self.chat[i].isError = true
