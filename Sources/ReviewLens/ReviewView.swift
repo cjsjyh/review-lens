@@ -3,45 +3,131 @@ import ReviewCore
 
 struct ReviewView: View {
     @EnvironmentObject var store: ReviewStore
-    @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var showSidebar = true
+    @AppStorage("sidebarWidth") private var sidebarWidth = 280.0
+    @AppStorage("chatWidth") private var chatWidth = 380.0
+
+    /// Panes are laid out by hand instead of NavigationSplitView + inspector: those collapse the
+    /// sidebar into an overlay in narrow windows and cap the chat width. Here both side panes are
+    /// dragged freely, and in a narrow window they shrink so the middle pane keeps its minimum.
+    static let sidebarMin = 180.0, sidebarMax = 520.0
+    static let chatMin = 280.0
+    static let detailMin = 360.0
 
     var body: some View {
         VStack(spacing: 0) {
-            ReviewHeader(columns: $columns)
+            ReviewHeader(showSidebar: $showSidebar)
             Divider()
-            NavigationSplitView(columnVisibility: $columns) {
-                Sidebar()
-                    .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 420)
-                    .toolbar(removing: .sidebarToggle)
-            } detail: {
-                VStack(spacing: 0) {
-                    AnalysisBanner()
-                    switch store.selection {
-                    case .file(let id):
-                        if let f = store.file(id) { FileDiffView(file: f).id(f.id) }
-                    default:
-                        if store.viewMode == .review { IssueReviewPanel() } else { SummaryView() }
+            GeometryReader { geo in
+                let w = paneWidths(total: geo.size.width)
+                HStack(spacing: 0) {
+                    if showSidebar {
+                        Sidebar()
+                            .frame(width: w.sidebar)
+                            .transition(.move(edge: .leading))
+                        PaneDivider(width: w.sidebar, grows: .right) { sidebarWidth = clampSidebar($0, total: geo.size.width) }
+                    }
+                    detail
+                        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    if store.showChat {
+                        PaneDivider(width: w.chat, grows: .left) { chatWidth = clampChat($0, total: geo.size.width) }
+                        ChatView()
+                            .frame(width: w.chat)
+                            .transition(.move(edge: .trailing))
                     }
                 }
             }
-            .inspector(isPresented: $store.showChat) {
-                ChatView()
-                    .inspectorColumnWidth(min: 300, ideal: 380, max: 600)
+        }
+    }
+
+    private var detail: some View {
+        VStack(spacing: 0) {
+            AnalysisBanner()
+            switch store.selection {
+            case .file(let id):
+                if let f = store.file(id) { FileDiffView(file: f).id(f.id) }
+            default:
+                if store.viewMode == .review { IssueReviewPanel() } else { SummaryView() }
             }
         }
+    }
+
+    private var dividers: Double { (showSidebar ? 1 : 0) + (store.showChat ? 1 : 0) }
+
+    /// Widths actually drawn: the saved widths, shrunk (chat first, then the sidebar) when the
+    /// window is too narrow to give the middle pane its minimum width.
+    private func paneWidths(total: Double) -> (sidebar: Double, chat: Double) {
+        var side = showSidebar ? min(max(sidebarWidth, Self.sidebarMin), Self.sidebarMax) : 0
+        var chat = store.showChat ? max(chatWidth, Self.chatMin) : 0
+        var over = side + chat + dividers + Self.detailMin - total
+        if over > 0, store.showChat {
+            let cut = min(over, chat - Self.chatMin); chat -= cut; over -= cut
+        }
+        if over > 0, showSidebar {
+            let cut = min(over, side - Self.sidebarMin); side -= cut; over -= cut
+        }
+        return (side, chat)
+    }
+
+    private func clampSidebar(_ v: Double, total: Double) -> Double {
+        let chat = store.showChat ? paneWidths(total: total).chat : 0
+        let room = total - chat - dividers - Self.detailMin
+        return max(Self.sidebarMin, min(v, Self.sidebarMax, room))
+    }
+
+    private func clampChat(_ v: Double, total: Double) -> Double {
+        let side = showSidebar ? paneWidths(total: total).sidebar : 0
+        let room = total - side - dividers - Self.detailMin
+        return max(Self.chatMin, min(v, room))
+    }
+}
+
+/// 1pt divider between panes with a wider invisible grab area and the resize cursor.
+struct PaneDivider: View {
+    enum Direction { case left, right }
+    /// Current width of the pane this divider resizes.
+    let width: Double
+    /// Which way the pane grows when the divider is dragged.
+    let grows: Direction
+    let onResize: (Double) -> Void
+    @State private var startWidth: Double?
+
+    var body: some View {
+        Rectangle()
+            .fill(Color(nsColor: .separatorColor))
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { g in
+                                let start = startWidth ?? width
+                                startWidth = start
+                                let dx = g.translation.width
+                                onResize(grows == .right ? start + dx : start - dx)
+                            }
+                            .onEnded { _ in startWidth = nil }
+                    )
+            }
+            .zIndex(1)
     }
 }
 
 /// Row under the tab bar: title, view mode, and actions (replaces the window toolbar).
 struct ReviewHeader: View {
     @EnvironmentObject var store: ReviewStore
-    @Binding var columns: NavigationSplitViewVisibility
+    @Binding var showSidebar: Bool
 
     var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 10) {
-                iconButton(columns == .detailOnly ? "파일 목록 펼치기" : "파일 목록 접기", "sidebar.left") {
-                    withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
+                iconButton(showSidebar ? "파일 목록 접기" : "파일 목록 펼치기", "sidebar.left") {
+                    withAnimation { showSidebar.toggle() }
                 }
                 .keyboardShortcut("s", modifiers: [.command, .control])
                 if let input = store.input {
