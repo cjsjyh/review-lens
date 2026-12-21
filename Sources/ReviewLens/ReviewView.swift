@@ -122,6 +122,7 @@ struct PaneDivider: View {
 struct ReviewHeader: View {
     @EnvironmentObject var store: ReviewStore
     @Binding var showSidebar: Bool
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         HStack(spacing: 12) {
@@ -151,6 +152,9 @@ struct ReviewHeader: View {
 
             HStack(spacing: 4) {
                 iconButton("이 탭을 처음 화면으로 (⇧⌘N). 진행 중인 분석은 취소됩니다.", "house") { store.reset() }
+                if let pr = store.prURL, let url = URL(string: pr) {
+                    iconButton("브라우저에서 PR 열기", "safari") { openURL(url) }
+                }
                 iconButton("Claude로 다시 분석", "arrow.clockwise") { store.analyze() }
                     .disabled(store.isAnalyzing)
                 SettingsLink { Image(systemName: "text.badge.star").frame(width: 28, height: 24) }
