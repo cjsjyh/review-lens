@@ -17,7 +17,8 @@ enum ViewMode: String, CaseIterable, Identifiable {
 }
 
 enum PostResult: Equatable {
-    case success(url: String, count: Int, event: ReviewEvent)
+    /// `moved`: comments put in the review body because the PR changed after the review was loaded.
+    case success(url: String, count: Int, event: ReviewEvent, moved: Int)
     case failure(String)
 }
 
@@ -361,17 +362,17 @@ final class ReviewStore: ObservableObject {
         guard let prURL, let input, !isPosting else { return }
         let selected = selectedItems
         let items = selected.map { PRCommenter.Item(issue: $0.issue, anchor: $0.anchor, body: commentBody(for: $0.issue)) }
-        let payload = PRCommenter.payload(items: items, files: input.files, commitId: input.headSha,
-                                          body: body, event: event)
         let ids = Set(selected.map(\.id))
         isPosting = true
         postResult = nil
         Task {
             do {
-                let url = try await PRCommenter.post(prURL: prURL, payload: payload)
+                let prepared = try await PRCommenter.prepare(prURL: prURL, items: items, files: input.files,
+                                                             commitId: input.headSha, body: body, event: event)
+                let url = try await PRCommenter.post(prURL: prURL, payload: prepared.payload)
                 postedIssueIds.formUnion(ids)
                 selectedIssueIds.subtract(ids)
-                postResult = .success(url: url, count: ids.count, event: event)
+                postResult = .success(url: url, count: ids.count, event: event, moved: prepared.movedToBody)
                 reviewBodyDraft = nil
                 saveNow()
             } catch {

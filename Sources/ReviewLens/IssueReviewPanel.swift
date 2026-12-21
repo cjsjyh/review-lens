@@ -103,10 +103,13 @@ struct IssueReviewPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             switch store.postResult {
-            case .success(let url, let count, let event)?:
+            case .success(let url, let count, let event, let moved)?:
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     Text(count > 0 ? "\(event.label) 리뷰를 등록했습니다. (코멘트 \(count)건)" : "\(event.label) 리뷰를 등록했습니다.")
+                    if moved > 0 {
+                        Text("PR이 변경되어 \(moved)건은 본문에 넣었습니다.").foregroundStyle(.secondary)
+                    }
                     if let u = URL(string: url) { Link("PR에서 보기", destination: u) }
                 }
                 .font(.callout)

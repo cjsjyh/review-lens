@@ -78,14 +78,39 @@ public enum PRCommenter {
         count > 0 ? "🔍 ReviewLens(Claude) 리뷰: 지적사항 \(count)건" : ""
     }
 
+    /// Text of the diff line a comment would attach to; nil if the diff has no such line.
+    static func lineText(path: String, line: Int, side: String, in files: [DiffFile]) -> String? {
+        for f in files where (side == "LEFT" ? (f.oldPath ?? f.path) : f.path) == path {
+            for h in f.hunks {
+                for l in h.lines {
+                    if side == "LEFT" {
+                        if l.kind == .deleted, l.oldLine == line { return l.text }
+                    } else if l.kind != .deleted, l.newLine == line {
+                        return l.text
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     /// GitHub "create review" payload. Issues that can't sit on a diff line go into the review body,
     /// after the main comment (`body`; nil uses `defaultReviewBody`).
+    /// `currentFiles` is the PR's diff as it is now, when it changed since `files` was loaded:
+    /// a comment stays inline only if the same line with the same text is still in it.
     public static func payload(items: [Item], files: [DiffFile], commitId: String?,
-                               body mainBody: String? = nil, event: ReviewEvent = .comment) -> [String: Any] {
+                               body mainBody: String? = nil, event: ReviewEvent = .comment,
+                               currentFiles: [DiffFile]? = nil) -> [String: Any] {
         var comments: [[String: Any]] = []
         var general: [String] = []
         for item in items {
-            if let pos = inlinePosition(item.anchor, files: files) {
+            var position = inlinePosition(item.anchor, files: files)
+            if let pos = position, let currentFiles,
+               lineText(path: pos.path, line: pos.line, side: pos.side, in: currentFiles)
+                != lineText(path: pos.path, line: pos.line, side: pos.side, in: files) {
+                position = nil
+            }
+            if let pos = position {
                 comments.append(["path": pos.path, "line": pos.line, "side": pos.side, "body": item.body])
             } else {
                 let loc = item.issue.file + (item.issue.line.map { ":\($0)" } ?? "")
@@ -101,6 +126,35 @@ public enum PRCommenter {
         return p
     }
 
+    /// A payload ready to post, and how many comments had to move into the review body
+    /// because the PR changed after the review was loaded.
+    public struct Prepared {
+        public let payload: [String: Any]
+        public let movedToBody: Int
+    }
+
+    /// Builds the payload against the PR as it is now. If the PR head moved since `files` was loaded
+    /// (new commits or a force-push), the saved commit may no longer be part of the PR and GitHub
+    /// answers 422, so the review is attached to the current head and re-checked against the current diff.
+    public static func prepare(prURL: String, items: [Item], files: [DiffFile], commitId: String?,
+                               body: String? = nil, event: ReviewEvent = .comment) async throws -> Prepared {
+        guard let ref = PRReference.parse(prURL) else { throw PostError.notAPullRequest }
+        let head = try await Shell.check("gh", [
+            "api", "--hostname", ref.host, "repos/\(ref.owner)/\(ref.repo)/pulls/\(ref.number)", "--jq", ".head.sha",
+        ]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !head.isEmpty, head != commitId else {
+            return Prepared(payload: payload(items: items, files: files, commitId: commitId, body: body, event: event),
+                            movedToBody: 0)
+        }
+        let env = ref.host == "github.com" ? [:] : ["GH_HOST": ref.host]
+        let raw = try await Shell.check("gh", ["pr", "diff", ref.canonicalURL, "--color", "never"], extraEnv: env)
+        let before = payload(items: items, files: files, commitId: head, body: body, event: event)
+        let after = payload(items: items, files: files, commitId: head, body: body, event: event,
+                            currentFiles: DiffParser.parse(raw))
+        let count: ([String: Any]) -> Int = { ($0["comments"] as? [Any])?.count ?? 0 }
+        return Prepared(payload: after, movedToBody: count(before) - count(after))
+    }
+
     /// Posts the review via `gh api`. Returns the review URL.
     public static func post(prURL: String, payload: [String: Any]) async throws -> String {
         guard let ref = PRReference.parse(prURL) else { throw PostError.notAPullRequest }
@@ -111,14 +165,30 @@ public enum PRCommenter {
             throw PostError.bodyRequired
         }
         let data = try JSONSerialization.data(withJSONObject: payload)
-        let out = try await Shell.check("gh", [
+        let r = try await Shell.run("gh", [
             "api", "--hostname", ref.host, "--method", "POST",
             "repos/\(ref.owner)/\(ref.repo)/pulls/\(ref.number)/reviews", "--input", "-",
         ], input: String(decoding: data, as: UTF8.self))
-        if let obj = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
+        guard r.status == 0 else {
+            // gh prints only the status line to stderr; GitHub's reason is in the response body on stdout.
+            throw ShellError.failed(command: "gh api --hostname \(ref.host)", status: r.status,
+                                    stderr: [r.stderr, errorDetail(r.stdout)].joined(separator: "\n"))
+        }
+        if let obj = try? JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any],
            let url = obj["html_url"] as? String {
             return url
         }
         return ref.canonicalURL
+    }
+
+    /// The `errors` of a GitHub error response, one per line.
+    static func errorDetail(_ responseBody: String) -> String {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(responseBody.utf8)) as? [String: Any],
+              let errors = obj["errors"] as? [Any] else { return "" }
+        return errors.map { e in
+            if let s = e as? String { return s }
+            if let d = e as? [String: Any], let m = d["message"] as? String { return m }
+            return (try? JSONSerialization.data(withJSONObject: e)).map { String(decoding: $0, as: UTF8.self) } ?? "\(e)"
+        }.joined(separator: "\n")
     }
 }

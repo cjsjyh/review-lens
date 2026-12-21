@@ -28,6 +28,25 @@ if CommandLine.arguments.contains("--payload-demo") {
     exit(0)
 }
 
+if let id = opts["--history-payload"] {
+    // Builds the review payload for a saved review against the PR as it is now, without posting it.
+    guard let rec = HistoryStorage.loadAll().first(where: { $0.id.uuidString == id }), let url = rec.prURL else {
+        print("no such PR review in history"); exit(1)
+    }
+    let input = rec.makeInput()
+    let items = (rec.result?.issues ?? []).map {
+        PRCommenter.Item(issue: $0, anchor: Anchoring.anchor($0, in: input.files), body: "BODY:\($0.title)")
+    }
+    do {
+        let p = try await PRCommenter.prepare(prURL: url, items: items, files: input.files, commitId: input.headSha)
+        let data = try JSONSerialization.data(withJSONObject: p.payload, options: [.prettyPrinted, .sortedKeys])
+        print("saved head: \(input.headSha ?? "-")  moved to body: \(p.movedToBody)\n" + String(decoding: data, as: UTF8.self))
+        exit(0)
+    } catch {
+        print("error: \(error.localizedDescription)"); exit(1)
+    }
+}
+
 if let path = opts["--markdown"] {
     // Prints how a Markdown answer is split into blocks, for checking the chat renderer.
     let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
