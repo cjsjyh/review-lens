@@ -3,15 +3,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Universal binary (Apple Silicon + Intel): build each arch, then merge with lipo.
+# Universal binary (Apple Silicon + Intel).
 # -file-prefix-map keeps local source paths out of the binary.
-MAP=(-Xswiftc -file-prefix-map -Xswiftc "$PWD=.")
-for T in arm64-apple-macosx14.0 x86_64-apple-macosx14.0; do
-  swift build -c release --product ReviewLens --triple "$T" "${MAP[@]}"
-done
+ARGS=(-c release --product ReviewLens --arch arm64 --arch x86_64)
+swift build "${ARGS[@]}" -Xswiftc -file-prefix-map -Xswiftc "$PWD=."
+# Ask SwiftPM where it put the product: the location depends on the toolchain's build system.
+BUILT="$(swift build "${ARGS[@]}" --show-bin-path)/ReviewLens"
+[ "$(lipo -archs "$BUILT" | wc -w)" -eq 2 ] || { echo "error: $BUILT is not a universal binary" >&2; exit 1; }
 mkdir -p build
 BIN="build/ReviewLens-universal"
-lipo -create .build/arm64-apple-macosx/release/ReviewLens .build/x86_64-apple-macosx/release/ReviewLens -output "$BIN"
+cp "$BUILT" "$BIN"
 strip -x "$BIN"
 
 APP="build/ReviewLens.app"
