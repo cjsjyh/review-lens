@@ -71,13 +71,13 @@ struct StartView: View {
 
                 if mode == .pr {
                     prField
-                    if prURLs.count > 1 { batchPicker }
+                    batchPicker
                 }
 
                 if mode == .select {
                     TextField("GitHub 저장소", text: $prListRepo, prompt: Text(verbatim: "owner/repo, 사내 GitHub은 host/owner/repo"))
                     prListSection
-                    if selectedPRs.count > 1 { batchPicker }
+                    batchPicker
                 }
 
                 HStack {
@@ -219,7 +219,7 @@ struct StartView: View {
             Text("하나씩 (순차)").tag(false)
         }
         .pickerStyle(.segmented)
-        .tooltip("병렬: 모든 PR을 한 번에 분석합니다. 순차: 앞 리뷰가 끝나면 다음 리뷰를 시작합니다.")
+        .tooltip("PR을 여러 개 리뷰할 때 적용됩니다. 병렬: 모두 한 번에 분석합니다. 순차: 앞 리뷰가 끝나면 다음 리뷰를 시작합니다.")
     }
 
     // MARK: - PR 선택
