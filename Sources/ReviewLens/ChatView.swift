@@ -76,7 +76,7 @@ struct ChatView: View {
 
     private var inputArea: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            TextField("질문을 입력하세요 (⇧↩ 줄바꿈, ⌘↩ 전송)", text: $store.chatDraft, axis: .vertical)
+            TextField("질문을 입력하세요 (↩ 전송, ⇧↩ 줄바꿈)", text: $store.chatDraft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(2...8)
                 .focused($inputFocused)
@@ -97,7 +97,7 @@ struct ChatView: View {
                 } else {
                     Button("전송") { store.ask(store.chatDraft) }
                         .keyboardShortcut(.return, modifiers: .command)
-                        .tooltip("질문 보내기 (⌘↩)")
+                        .tooltip("질문 보내기 (↩)")
                         .buttonStyle(.borderedProminent)
                         .disabled(store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -106,18 +106,33 @@ struct ChatView: View {
         .padding(12)
     }
 
-    /// A vertical TextField on macOS ignores Shift+Return; only Option+Return adds a line.
-    /// While the question box is focused, turn Shift+Return into a newline at the cursor.
+    /// While the question box is focused: Return sends, Shift+Return adds a line at the cursor.
+    /// (A vertical TextField on macOS ignores Shift+Return; only Option+Return adds a line.)
     private func installNewlineMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags.intersection([.shift, .command, .option, .control])
             guard inputFocused,
                   event.keyCode == 36 || event.keyCode == 76,               // Return / keypad Enter
-                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .shift,
-                  let editor = event.window?.firstResponder as? NSTextView,
-                  !editor.hasMarkedText()                                     // let the IME finish composing
+                  mods.isEmpty || mods == .shift,                           // ⌘↩ goes to the 전송 button
+                  let editor = event.window?.firstResponder as? NSTextView
             else { return event }
-            editor.insertNewlineIgnoringFieldEditor(nil)
+            if mods == .shift {
+                guard !editor.hasMarkedText() else { return event }          // let the IME finish composing
+                editor.insertNewlineIgnoringFieldEditor(nil)
+                return nil
+            }
+            // Return while a Korean syllable is still being composed: commit it, then send,
+            // so "안녕↩" sends "안녕" in one press.
+            if editor.hasMarkedText() {
+                editor.unmarkText()
+                editor.inputContext?.discardMarkedText()
+            }
+            DispatchQueue.main.async {   // after the committed text reaches chatDraft
+                guard !store.isAsking,
+                      !store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                store.ask(store.chatDraft)
+            }
             return nil
         }
     }
