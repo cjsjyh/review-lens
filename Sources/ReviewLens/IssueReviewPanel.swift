@@ -64,6 +64,7 @@ struct IssueReviewPanel: View {
                     if allVisibleSelected { store.selectedIssueIds.subtract(ids) } else { store.selectedIssueIds.formUnion(ids) }
                 }
                 .buttonStyle(.borderless)
+                .tooltip(allVisibleSelected ? "보이는 문제사항 선택 해제" : "보이는 문제사항 모두 선택")
             }
         }
     }
@@ -88,6 +89,7 @@ struct IssueReviewPanel: View {
                     NSPasteboard.general.setString(store.selectedCommentsMarkdown(), forType: .string)
                 }
                 .disabled(selected.isEmpty)
+                .tooltip("선택한 문제사항을 마크다운으로 클립보드에 복사")
                 Button {
                     confirmPost = true
                 } label: {
@@ -96,7 +98,7 @@ struct IssueReviewPanel: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.prURL == nil || store.isPosting)
-                .help(store.prURL == nil ? "PR 주소로 시작한 리뷰에서만 등록할 수 있습니다." : "메인 코멘트·리뷰 종류·코드 코멘트를 확인하고 등록")
+                .tooltip(store.prURL == nil ? "PR 주소로 시작한 리뷰에서만 등록할 수 있습니다." : "메인 코멘트·리뷰 종류·코드 코멘트를 확인하고 등록")
             }
             if store.prURL == nil && !store.anchoredIssues.isEmpty {
                 Text("브랜치 비교 모드에서는 PR 코멘트를 등록할 수 없습니다. 마크다운 복사를 사용하세요.")
@@ -156,6 +158,7 @@ struct IssueSelectRow: View {
                     Spacer()
                     Button(editing ? "코멘트 편집 닫기" : "코멘트 편집") { editing.toggle() }
                         .buttonStyle(.borderless)
+                        .tooltip("PR에 등록될 코멘트 문구 편집")
                 }
                 .font(.caption)
                 if editing {
@@ -168,6 +171,7 @@ struct IssueSelectRow: View {
                         Spacer()
                         Button("기본값으로") { store.commentDrafts[item.id] = nil }
                             .buttonStyle(.borderless).font(.caption)
+                            .tooltip("편집한 내용을 버리고 자동 생성된 코멘트로 되돌리기")
                     }
                 }
             }
@@ -227,6 +231,7 @@ struct PostReviewSheet: View {
                             Spacer()
                             Button("기본값으로") { store.reviewBodyDraft = nil }
                                 .buttonStyle(.borderless).font(.caption)
+                                .tooltip("편집한 내용을 버리고 자동 생성된 메인 코멘트로 되돌리기")
                                 .disabled(store.reviewBodyDraft == nil)
                         }
                         editor(body_, minHeight: 90)
@@ -253,13 +258,14 @@ struct PostReviewSheet: View {
             HStack {
                 Text("등록된 리뷰는 PR 참여자에게 보입니다.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("취소") { dismiss() }.keyboardShortcut(.cancelAction).tooltip("등록하지 않고 닫기 (esc)")
                 Button("\(event.label)로 등록") {
                     store.postReview(body: body_.wrappedValue, event: event)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(event == .requestChanges ? .red : event == .approve ? .green : .accentColor)
+                .tooltip("메인 코멘트와 선택한 코멘트를 PR 리뷰로 등록")
                 .disabled(!canPost)
             }
             .padding(16)
@@ -290,9 +296,10 @@ struct PostReviewSheet: View {
                 Spacer()
                 Button("기본값으로") { store.commentDrafts[item.id] = nil }
                     .buttonStyle(.borderless).font(.caption)
+                    .tooltip("편집한 내용을 버리고 자동 생성된 코멘트로 되돌리기")
                     .disabled(store.commentDrafts[item.id] == nil)
                 Button { store.selectedIssueIds.remove(item.id) } label: { Image(systemName: "xmark.circle") }
-                    .buttonStyle(.borderless).help("이 코멘트는 등록하지 않음")
+                    .buttonStyle(.borderless).tooltip("이 코멘트는 등록하지 않음")
             }
             editor(draft, minHeight: 100)
         }

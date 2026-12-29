@@ -32,6 +32,7 @@ struct PromptSettingsView: View {
 
             HStack {
                 Button("기본 프롬프트로 되돌리기") { settings.reviewGuidelines = ClaudeService.defaultGuidelines }
+                    .tooltip("편집한 리뷰 프롬프트를 버리고 기본값으로")
                     .disabled(!settings.isCustomPrompt)
                 Spacer()
                 Text("\(settings.reviewGuidelines.count)자").font(.caption).foregroundStyle(.secondary)
@@ -56,7 +57,7 @@ struct PromptSettingsView: View {
             }
         }
         .padding(20)
-        .task { settings.refreshAccount() }
+        .task { settings.refreshAccount(); settings.refreshUsage() }
         .frame(minWidth: 640, minHeight: 680)
     }
 }

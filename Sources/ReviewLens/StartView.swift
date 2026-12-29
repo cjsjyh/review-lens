@@ -7,6 +7,7 @@ struct StartView: View {
 
     @EnvironmentObject var store: ReviewStore
     @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var tabs: TabsModel
     @AppStorage("mode") private var mode: Mode = .pr
     @AppStorage("repoPath") private var repoPath = ""
     @AppStorage("prURL") private var prURL = ""
@@ -47,6 +48,7 @@ struct StartView: View {
                     TextField(mode == .pr ? "로컬 저장소 (선택)" : "로컬 저장소", text: $repoPath,
                               prompt: Text("/Users/.../my-repo"))
                     Button("선택…", action: chooseRepo)
+                        .tooltip("로컬 git 저장소 폴더 선택")
                 }
                 if mode == .pr {
                     Text("로컬 저장소를 지정하면 Claude가 변경된 코드를 사용하는 다른 파일까지 살펴서 영향 범위를 더 정확히 찾습니다.")
@@ -95,6 +97,7 @@ struct StartView: View {
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(!canStart || store.isLoadingDiff)
+            .tooltip("변경사항을 불러와 Claude 분석 시작 (↩). 홈에서 시작하면 새 탭에서 열립니다.")
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -124,6 +127,7 @@ struct StartView: View {
             } label: { Image(systemName: "chevron.down") }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .tooltip("로컬 브랜치 목록에서 선택")
             .disabled(branchList.isEmpty)
         }
     }
@@ -138,6 +142,7 @@ struct StartView: View {
     private func startReview() {
         let repo = repoPath.trimmingCharacters(in: .whitespaces)
         let expanded = (repo as NSString).expandingTildeInPath
+        let store = tabs.reviewTarget(from: self.store)   // from the home tab: opens a new tab
         switch mode {
         case .pr:
             store.start(.pullRequest(url: prURL.trimmingCharacters(in: .whitespaces), repoPath: repo.isEmpty ? nil : expanded))

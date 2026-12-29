@@ -121,6 +121,7 @@ struct PaneDivider: View {
 /// Row under the tab bar: title, view mode, and actions (replaces the window toolbar).
 struct ReviewHeader: View {
     @EnvironmentObject var store: ReviewStore
+    @EnvironmentObject var tabs: TabsModel
     @Binding var showSidebar: Bool
     @Environment(\.openURL) private var openURL
 
@@ -137,7 +138,7 @@ struct ReviewHeader: View {
                         Text("\(input.baseRef) ← \(input.headRef) · 파일 \(input.files.count)개")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
-                    .help(input.title)
+                    .tooltip(input.title)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -148,18 +149,18 @@ struct ReviewHeader: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 200)
-            .help("설명: 변경 설명만 · 리뷰: 문제사항과 PR 코멘트 · 통합: 모두")
+            .tooltip("설명: 변경 설명만 · 리뷰: 문제사항과 PR 코멘트 · 통합: 모두")
 
             HStack(spacing: 4) {
-                iconButton("이 탭을 처음 화면으로 (⇧⌘N). 진행 중인 분석은 취소됩니다.", "house") { store.reset() }
+                iconButton("홈 탭으로 이동 (⌘1). 이 리뷰는 탭에 그대로 남습니다.", "house") { tabs.selectHome() }
                 if let pr = store.prURL, let url = URL(string: pr) {
                     iconButton("브라우저에서 PR 열기", "safari") { openURL(url) }
                 }
-                iconButton("Claude로 다시 분석", "arrow.clockwise") { store.analyze() }
-                    .disabled(store.isAnalyzing)
+                iconButton(refreshHelp, "arrow.clockwise") { store.refresh() }
+                    .disabled(store.isAnalyzing || store.isLoadingDiff)
                 SettingsLink { Image(systemName: "text.badge.star").frame(width: 28, height: 24) }
                     .buttonStyle(.borderless)
-                    .help("리뷰 프롬프트 편집 (⌘,)")
+                    .tooltip("리뷰 프롬프트 편집 (⌘,)")
                 iconButton(store.showChat ? "Claude 질문 창 접기 (⌘J)" : "Claude 질문 창 펼치기 (⌘J)", "sidebar.right") {
                     withAnimation { store.showChat.toggle() }
                 }
@@ -172,10 +173,15 @@ struct ReviewHeader: View {
         .background(.background)
     }
 
+    private var refreshHelp: String {
+        let what = store.prURL != nil ? "PR의 최신 커밋을 받아와" : "로컬 브랜치의 현재 상태로 diff를 다시 읽어 (git fetch는 하지 않음)"
+        return "\(what) Claude로 다시 분석. 커밋이 바뀌었으면 새 리뷰로 시작하고 이전 리뷰는 최근 리뷰에 남습니다."
+    }
+
     private func iconButton(_ help: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).frame(width: 28, height: 24) }
             .buttonStyle(.borderless)
-            .help(help)
+            .tooltip(help)
     }
 }
 
@@ -204,7 +210,17 @@ struct AnalysisBanner: View {
     @EnvironmentObject var store: ReviewStore
 
     var body: some View {
-        if store.isAnalyzing {
+        if store.isLoadingDiff {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(store.prURL != nil ? "PR의 최신 커밋을 받아오는 중…" : "최신 변경사항을 불러오는 중…")
+                    .font(.callout.weight(.medium))
+                Spacer()
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.blue.opacity(0.08))
+            Divider()
+        } else if store.isAnalyzing {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 VStack(alignment: .leading, spacing: 2) {
@@ -220,6 +236,7 @@ struct AnalysisBanner: View {
                 }
                 Spacer()
                 Button("취소") { store.cancelAnalysis() }
+                    .tooltip("진행 중인 Claude 분석 취소")
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
             .background(.blue.opacity(0.08))
@@ -230,6 +247,7 @@ struct AnalysisBanner: View {
                 Text("이 리뷰에는 분석 결과가 없습니다.").font(.callout)
                 Spacer()
                 Button("분석 시작") { store.analyze() }
+                    .tooltip("이 변경사항을 Claude로 분석")
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
             .background(.purple.opacity(0.08))
@@ -239,7 +257,8 @@ struct AnalysisBanner: View {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 Text(err).font(.callout).lineLimit(3).textSelection(.enabled)
                 Spacer()
-                Button("다시 시도") { store.analyze() }
+                Button("다시 시도") { if store.refreshFailed { store.refresh() } else { store.analyze() } }
+                    .tooltip(store.refreshFailed ? "최신 변경사항을 다시 받아와 분석" : "같은 변경사항으로 Claude 분석을 다시 실행")
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
             .background(.orange.opacity(0.1))
@@ -369,13 +388,14 @@ struct IssueCard: View {
                 Button {
                     store.draftQuestion(about: "[\(issue.file)\(issue.line.map { ":\($0)" } ?? "")] \"\(issue.title)\" 문제에 대해: ")
                 } label: { Image(systemName: "bubble.left") }
-                .buttonStyle(.borderless).help("이 문제에 대해 Claude에게 질문")
+                .buttonStyle(.borderless).tooltip("이 문제에 대해 Claude에게 질문")
             }
             if let location {
                 Button(action: { onOpen?() }) {
                     Text(location).font(.caption.monospaced()).underline(onOpen != nil)
                 }
                 .buttonStyle(.plain).foregroundStyle(.blue)
+                .tooltip("이 위치의 diff 열기")
             }
             Text(issue.description).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let impact = issue.impact, !impact.isEmpty {

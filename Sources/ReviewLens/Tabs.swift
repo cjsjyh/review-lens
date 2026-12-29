@@ -9,11 +9,25 @@ final class TabsModel: ObservableObject {
     /// A busy tab waiting for close confirmation.
     @Published var pendingClose: ReviewStore?
 
+    /// The pinned home tab (start form + recent reviews). Always first, never closed, never holds a review.
+    let home: ReviewStore
+
     init() {
-        let first = ReviewStore()
-        tabs = [first]
-        selectedId = first.id
+        home = ReviewStore()
+        tabs = [home]
+        selectedId = home.id
     }
+
+    func isHome(_ s: ReviewStore) -> Bool { s.id == home.id }
+
+    /// The tab a review requested from `s` should run in: the home tab opens a new tab for it.
+    func reviewTarget(from s: ReviewStore) -> ReviewStore {
+        guard isHome(s) else { return s }
+        newTab()
+        return selected
+    }
+
+    func selectHome() { selectedId = home.id }
 
     var selected: ReviewStore { tabs.first { $0.id == selectedId } ?? tabs[0] }
 
@@ -39,17 +53,13 @@ final class TabsModel: ObservableObject {
 
     /// Asks first if the tab is still working.
     func requestClose(_ s: ReviewStore) {
+        guard !isHome(s) else { return }
         if s.isAnalyzing || s.isAsking || s.isLoadingDiff || s.isPosting { pendingClose = s } else { close(s) }
     }
 
     func close(_ s: ReviewStore) {
         pendingClose = nil
-        guard let i = tabs.firstIndex(where: { $0.id == s.id }) else { return }
-        if tabs.count == 1 {
-            // Last tab: close the window (its close handler shuts the tab down).
-            NSApp.keyWindow?.performClose(nil)
-            return
-        }
+        guard !isHome(s), let i = tabs.firstIndex(where: { $0.id == s.id }) else { return }
         s.shutdown()
         tabs.remove(at: i)
         if selectedId == s.id { selectedId = tabs[min(i, tabs.count - 1)].id }
@@ -64,20 +74,21 @@ struct TabStrip: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            HomeTabButton(isSelected: tabs.selectedId == tabs.home.id)
+                .padding(.leading, isFullScreen ? 6 : 76)   // room for the close/minimize/zoom buttons
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
-                    ForEach(Array(tabs.tabs.enumerated()), id: \.element.id) { index, store in
+                    ForEach(Array(tabs.tabs.enumerated()).dropFirst(), id: \.element.id) { index, store in
                         TabButton(store: store, index: index, isSelected: store.id == tabs.selectedId)
                     }
                 }
                 .padding(.horizontal, 6)
             }
-            .padding(.leading, isFullScreen ? 6 : 72)   // room for the close/minimize/zoom buttons
             Button { tabs.newTab() } label: {
                 Image(systemName: "plus").frame(width: 26, height: 24)
             }
             .buttonStyle(.borderless)
-            .help("새 탭 (⌘T)")
+            .tooltip("새 탭 (⌘T)")
             AccountChip()
                 .padding(.leading, 6)
                 .padding(.trailing, 10)
@@ -96,6 +107,31 @@ struct TabStrip: View {
         } message: {
             Text("닫으면 진행 중인 Claude 작업이 중단됩니다. 지금까지의 내용은 최근 리뷰에 저장됩니다.")
         }
+    }
+}
+
+/// The pinned home tab: icon only, always leftmost, no close button.
+private struct HomeTabButton: View {
+    @EnvironmentObject var tabs: TabsModel
+    let isSelected: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        Button { tabs.selectHome() } label: {
+            Image(systemName: isSelected ? "house.fill" : "house")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                .frame(width: 34, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(isSelected ? Color(nsColor: .controlBackgroundColor) : (hovering ? Color.secondary.opacity(0.1) : .clear))
+                        .shadow(color: .black.opacity(isSelected ? 0.12 : 0), radius: 1, y: 0.5)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .tooltip("홈: 새 리뷰 시작과 최근 리뷰 (⌘1)")
     }
 }
 
@@ -120,7 +156,7 @@ private struct TabButton: View {
             }
             .buttonStyle(.plain)
             .opacity(isSelected || hovering ? 1 : 0)
-            .help("탭 닫기 (⌘W)")
+            .tooltip("탭 닫기 (⌘W)")
         }
         .padding(.leading, 10).padding(.trailing, 6)
         .frame(minWidth: 120, maxWidth: 240, minHeight: 24)
@@ -132,7 +168,7 @@ private struct TabButton: View {
         .contentShape(Rectangle())
         .onTapGesture { tabs.select(store) }
         .onHover { hovering = $0 }
-        .help(store.input?.title ?? "새 리뷰")
+        .tooltip(store.input?.title ?? "새 리뷰")
         .contextMenu {
             Button("탭 닫기") { tabs.requestClose(store) }
             Button("다른 탭 모두 닫기") {

@@ -18,11 +18,11 @@ struct AccountChip: View {
             .frame(maxWidth: 260)
         }
         .buttonStyle(.plain)
-        .help("연결된 Claude 계정")
+        .tooltip("연결된 Claude 계정")
         .popover(isPresented: $showDetails, arrowEdge: .bottom) {
             AccountDetails().padding(14).frame(width: 340)
         }
-        .onChange(of: showDetails) { _, open in if open { settings.refreshAccount() } }
+        .onChange(of: showDetails) { _, open in if open { settings.refreshAccount(); settings.refreshUsage() } }
     }
 
     private var label: String {
@@ -47,11 +47,11 @@ struct AccountDetails: View {
             HStack {
                 Label("Claude 계정", systemImage: "person.crop.circle").font(.headline)
                 Spacer()
-                if settings.isLoadingAccount { ProgressView().controlSize(.small) }
-                Button { settings.refreshAccount() } label: { Image(systemName: "arrow.clockwise") }
+                if settings.isLoadingAccount || settings.isLoadingUsage { ProgressView().controlSize(.small) }
+                Button { settings.refreshAccount(); settings.refreshUsage() } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless)
-                    .disabled(settings.isLoadingAccount)
-                    .help("다시 확인")
+                    .disabled(settings.isLoadingAccount || settings.isLoadingUsage)
+                    .tooltip("계정 정보와 사용량 다시 확인")
             }
 
             if let a = settings.account {
@@ -64,6 +64,7 @@ struct AccountDetails: View {
                         if let exp = a.expiresAt { row("로그인 만료", exp.formatted(date: .abbreviated, time: .shortened)) }
                     }
                     .font(.callout)
+                    if a.subscriptionType?.isEmpty == false { usageSection }
                     Text("분석·질문은 이 계정의 Claude Code 사용량으로 처리됩니다.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
@@ -86,6 +87,25 @@ struct AccountDetails: View {
                 Text("마지막 확인: \(t.formatted(date: .omitted, time: .standard))")
                     .font(.caption2).foregroundStyle(.tertiary)
             }
+        }
+    }
+
+    @ViewBuilder private var usageSection: some View {
+        Divider()
+        Text("사용량").font(.subheadline.weight(.semibold))
+        if let u = settings.usage, !u.limits.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(u.limits) { l in UsageRow(limit: l) }
+            }
+        } else if let err = settings.usageError {
+            Text(err).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(3)
+        } else if settings.isLoadingUsage {
+            Text("불러오는 중…").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("표시할 한도 정보가 없습니다.").font(.caption).foregroundStyle(.secondary)
+        }
+        if settings.usage != nil, let err = settings.usageError {
+            Text("최신 값을 불러오지 못해 이전 값을 표시합니다: \(err)").font(.caption2).foregroundStyle(.orange).lineLimit(2)
         }
     }
 
@@ -114,7 +134,46 @@ struct AccountDetails: View {
                     NSPasteboard.general.setString("claude auth login", forType: .string)
                 }
                 .buttonStyle(.borderless).font(.caption)
+                .tooltip("명령어를 클립보드에 복사")
             }
         }
+    }
+}
+
+/// One plan limit: label, percent, bar and reset time.
+private struct UsageRow: View {
+    let limit: ClaudeUsage.Limit
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(limit.label).font(.callout)
+                Spacer()
+                Text("\(Int(limit.percent.rounded()))%").font(.callout.monospacedDigit().weight(.medium))
+            }
+            ProgressView(value: min(max(limit.percent, 0), 100), total: 100)
+                .progressViewStyle(.linear)
+                .tint(color)
+            if let r = limit.resetsAt {
+                Text("초기화: \(resetText(r))").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .tooltip("\(limit.label) 한도의 \(String(format: "%.1f", limit.percent))% 사용")
+    }
+
+    private var color: Color {
+        switch limit.severity {
+        case "critical": return .red
+        case "warning": return .orange
+        default: return limit.percent >= 90 ? .red : limit.percent >= 75 ? .orange : .accentColor
+        }
+    }
+
+    private func resetText(_ d: Date) -> String {
+        let cal = Calendar.current
+        let time = d.formatted(date: .omitted, time: .shortened)
+        let rel = d.formatted(.relative(presentation: .named))
+        if cal.isDateInToday(d) { return "오늘 \(time) (\(rel))" }
+        return "\(d.formatted(.dateTime.month().day().weekday(.abbreviated))) \(time) (\(rel))"
     }
 }

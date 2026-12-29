@@ -20,11 +20,12 @@ struct ChatView: View {
                 Spacer()
                 if !store.chat.isEmpty {
                     Button("지우기") { store.chat = [] }.buttonStyle(.borderless).font(.caption)
+                        .tooltip("질문과 답변 기록 지우기")
                         .disabled(store.isAsking)
                 }
                 Button { withAnimation { store.showChat = false } } label: { Image(systemName: "chevron.right.2") }
                     .buttonStyle(.borderless)
-                    .help("질문 창 접기 (⌘J)")
+                    .tooltip("질문 창 접기 (⌘J)")
             }
             .padding(12)
             Divider()
@@ -68,6 +69,7 @@ struct ChatView: View {
                         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
+                .tooltip("이 질문을 바로 보내기")
             }
         }
     }
@@ -91,9 +93,11 @@ struct ChatView: View {
                 Spacer()
                 if store.isAsking {
                     Button("중지") { store.cancelChat() }
+                        .tooltip("답변 생성 중지")
                 } else {
                     Button("전송") { store.ask(store.chatDraft) }
                         .keyboardShortcut(.return, modifiers: .command)
+                        .tooltip("질문 보내기 (⌘↩)")
                         .buttonStyle(.borderedProminent)
                         .disabled(store.chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }

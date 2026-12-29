@@ -20,6 +20,7 @@ struct HistoryListView: View {
                 Label("최근 리뷰", systemImage: "clock.arrow.circlepath").font(.headline)
                 Spacer()
                 Button("모두 지우기") { confirmClear = true }.buttonStyle(.borderless).font(.caption)
+                    .tooltip("저장된 리뷰 기록 모두 삭제 (확인 후)")
                     .disabled(history.records.isEmpty)
             }
             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 8)
@@ -37,17 +38,18 @@ struct HistoryListView: View {
                 // Open in a tab of this window → jump to it. Open in another window → can't open here.
                 let openTab = tabs.store(forRecord: r.id)
                 let openElsewhere = history.openIds.contains(r.id)
-                Button { if let openTab { tabs.select(openTab) } else { store.open(r) } } label: {
+                Button { if let openTab { tabs.select(openTab) } else { tabs.reviewTarget(from: store).open(r) } } label: {
                     HistoryRow(record: r, openElsewhere: openElsewhere, inThisWindow: openTab != nil)
                 }
                     .buttonStyle(.plain)
+                    .tooltip(openTab != nil ? "열려 있는 탭으로 이동" : openElsewhere ? "다른 창에서 열려 있음" : "이 리뷰 열기 (우클릭: 더 보기)")
                     .disabled(openElsewhere && openTab == nil)
                     .contextMenu {
                         Button(openTab != nil ? "탭으로 이동" : "열기") {
-                            if let openTab { tabs.select(openTab) } else { store.open(r) }
+                            if let openTab { tabs.select(openTab) } else { tabs.reviewTarget(from: store).open(r) }
                         }.disabled(openElsewhere && openTab == nil)
                         Button("새 탭에서 열기") { tabs.newTab(); tabs.selected.open(r) }.disabled(openElsewhere)
-                        Button("최신 변경사항으로 새로 리뷰") { store.start(r.source) }
+                        Button("최신 변경사항으로 새로 리뷰") { tabs.reviewTarget(from: store).start(r.source) }
                         Divider()
                         Button("기록 삭제", role: .destructive) { history.delete(r) }.disabled(openElsewhere)
                     }

@@ -101,6 +101,8 @@ final class ReviewStore: ObservableObject {
     @Published var analysisStartedAt: Date?
     @Published var analysisActivity: [String] = []
     @Published var analysisError: String?
+    /// The last refresh failed while re-fetching the diff, so "retry" should fetch again.
+    @Published var refreshFailed = false
 
     // Navigation
     @Published var selection: SidebarItem? = .overview
@@ -194,8 +196,40 @@ final class ReviewStore: ObservableObject {
         }
     }
 
+    /// Re-fetches the PR / branch diff, then analyzes it. If the head commit or diff changed, the old
+    /// review stays in history and this tab continues as a new review of the latest changes.
+    func refresh() {
+        guard let current = input, !isLoadingDiff else { return }
+        analysisTask?.cancel()
+        isAnalyzing = false
+        analysisError = nil
+        refreshFailed = false
+        isLoadingDiff = true
+        Task {
+            do {
+                let loaded = try await DiffLoader.load(current.source)
+                isLoadingDiff = false
+                // The tab may have been reset or switched to another review meanwhile.
+                guard self.input?.source == current.source, self.input?.headSha == current.headSha else { return }
+                if loaded.headSha != current.headSha || loaded.rawDiff != current.rawDiff {
+                    saveNow()
+                    reset()
+                    input = loaded
+                    currentRecordId = UUID()
+                    saveNow()
+                }   // else same commit: keep this review's marks, drafts and chat
+                analyze()
+            } catch {
+                isLoadingDiff = false
+                refreshFailed = true
+                analysisError = "최신 변경사항을 불러오지 못했습니다: \(error.localizedDescription)"
+            }
+        }
+    }
+
     func analyze() {
         guard let input else { return }
+        refreshFailed = false
         analysisTask?.cancel()
         result = nil
         rebuildIndex()
@@ -238,6 +272,7 @@ final class ReviewStore: ObservableObject {
         result = nil
         loadError = nil
         analysisError = nil
+        refreshFailed = false
         analysisActivity = []
         isAnalyzing = false
         sessionId = nil

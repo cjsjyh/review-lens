@@ -102,7 +102,7 @@ struct ReviewCommands: Commands {
         CommandGroup(replacing: .saveItem) {
             Button("탭 닫기") { if let tabs { tabs.requestClose(tabs.selected) } }
                 .keyboardShortcut("w")
-                .disabled(tabs == nil)
+                .disabled(tabs.map { $0.isHome($0.selected) } ?? true)   // the home tab can't be closed
         }
         CommandMenu("탭") {
             Button("다음 탭") { tabs?.selectNext(1) }

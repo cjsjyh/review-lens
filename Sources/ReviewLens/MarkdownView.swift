@@ -90,6 +90,7 @@ struct CodeBlockView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
+                .tooltip("코드를 클립보드에 복사")
             }
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(Color.primary.opacity(0.06))

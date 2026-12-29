@@ -91,13 +91,13 @@ struct FileDiffView: View {
                     Label("확인 완료", systemImage: "checkmark.circle.fill")
                 }
                 .foregroundStyle(.green)
-                .help("확인 완료 해제")
+                .tooltip("확인 완료 해제")
             } else {
                 Button { store.markReviewedAndNext(file) } label: {
                     Label("확인 완료 → 다음", systemImage: "checkmark.circle")
                 }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
-                .help("확인 완료로 표시하고 다음 파일로 (⇧⌘↩)")
+                .tooltip("확인 완료로 표시하고 다음 파일로 (⇧⌘↩)")
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -147,7 +147,7 @@ struct HunkNoteView: View {
                         let range = hunk.newRange.map { ":\($0.lowerBound)-\($0.upperBound)" } ?? ""
                         store.draftQuestion(about: "[\(file.path)\(range)] 이 변경에 대해: ")
                     } label: { Image(systemName: "bubble.left") }
-                    .buttonStyle(.borderless).help("이 코드에 대해 Claude에게 질문")
+                    .buttonStyle(.borderless).tooltip("이 코드에 대해 Claude에게 질문")
                 }
                 Text(note.explanation).font(.callout).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

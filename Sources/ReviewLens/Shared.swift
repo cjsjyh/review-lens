@@ -46,6 +46,26 @@ final class AppSettings: ObservableObject {
             isLoadingAccount = false
         }
     }
+
+    // MARK: Plan usage limits (shown in the account popover)
+
+    @Published private(set) var usage: ClaudeUsage?
+    @Published private(set) var usageError: String?
+    @Published private(set) var isLoadingUsage = false
+
+    func refreshUsage() {
+        guard !isLoadingUsage else { return }
+        isLoadingUsage = true
+        Task {
+            do {
+                usage = try await ClaudeUsage.load()
+                usageError = nil
+            } catch {
+                usageError = error.localizedDescription
+            }
+            isLoadingUsage = false
+        }
+    }
 }
 
 /// Saved reviews, shared by every tab so a review saved in one tab shows up in the others.

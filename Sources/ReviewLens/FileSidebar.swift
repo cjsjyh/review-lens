@@ -79,16 +79,17 @@ struct Sidebar: View {
                 if !store.fileFilterText.isEmpty {
                     Button { store.fileFilterText = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.borderless).foregroundStyle(.secondary)
+                        .tooltip("필터 지우기")
                 }
                 Toggle(isOn: $store.fileFilterIsRegex) { Text(".*").font(.system(.caption, design: .monospaced).bold()) }
                     .toggleStyle(.button).controlSize(.small)
-                    .help("정규식으로 필터 (대소문자 무시)")
+                    .tooltip("정규식으로 필터 (대소문자 무시)")
                 Button { showPicker.toggle() } label: {
                     Image(systemName: store.hiddenFilePaths.isEmpty ? "checklist" : "checklist.checked")
                         .foregroundStyle(store.hiddenFilePaths.isEmpty ? Color.secondary : Color.accentColor)
                 }
                 .buttonStyle(.borderless)
-                .help("표시할 파일 직접 선택")
+                .tooltip("표시할 파일 직접 선택")
                 .popover(isPresented: $showPicker, arrowEdge: .bottom) { FilePickerPopover() }
             }
             .padding(6)
@@ -103,6 +104,7 @@ struct Sidebar: View {
                     Spacer()
                     Button("필터 해제") { store.fileFilterText = ""; store.hiddenFilePaths = [] }
                         .buttonStyle(.borderless).font(.caption2)
+                        .tooltip("필터와 숨긴 파일을 모두 해제하고 전체 파일 표시")
                 }
             }
         }
@@ -139,8 +141,8 @@ struct FilePickerPopover: View {
             HStack {
                 Text("표시할 파일").font(.headline)
                 Spacer()
-                Button("전체 선택") { store.hiddenFilePaths = [] }.buttonStyle(.borderless)
-                Button("전체 해제") { store.hiddenFilePaths = Set(files.map(\.path)) }.buttonStyle(.borderless)
+                Button("전체 선택") { store.hiddenFilePaths = [] }.buttonStyle(.borderless).tooltip("모든 파일 표시")
+                Button("전체 해제") { store.hiddenFilePaths = Set(files.map(\.path)) }.buttonStyle(.borderless).tooltip("모든 파일 숨기기")
             }
 
             // Quick groups
@@ -189,6 +191,7 @@ struct FilePickerPopover: View {
             .background(Capsule().fill(allShown ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.1)))
         }
         .buttonStyle(.plain)
+        .tooltip(allShown ? "\(label) 파일 \(paths.count)개 숨기기" : "\(label) 파일 \(paths.count)개 모두 표시")
     }
 }
 
@@ -200,7 +203,7 @@ struct FileRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Toggle("", isOn: $reviewed).toggleStyle(.checkbox).labelsHidden()
-                .help(reviewed ? "확인 완료 해제" : "확인 완료로 표시")
+                .tooltip(reviewed ? "확인 완료 해제" : "확인 완료로 표시")
             StatusBadge(status: file.status)
             VStack(alignment: .leading, spacing: 1) {
                 Text((file.path as NSString).lastPathComponent).lineLimit(1)
@@ -221,6 +224,6 @@ struct FileRow: View {
             Text("+\(file.additions)").font(.caption2.monospacedDigit()).foregroundStyle(.green)
             Text("-\(file.deletions)").font(.caption2.monospacedDigit()).foregroundStyle(.red)
         }
-        .help(file.path)
+        .tooltip(file.path)
     }
 }
