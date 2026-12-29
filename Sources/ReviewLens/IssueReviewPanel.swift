@@ -2,13 +2,12 @@ import SwiftUI
 import AppKit
 import ReviewCore
 
-/// Issue list with checkboxes; selected issues can be posted as PR review comments.
+/// Issue list with checkboxes; selected issues are posted with `PRCommentBar`.
 /// `embedded`: rendered inside the summary scroll view (통합 mode) instead of as its own page (리뷰 mode).
 struct IssueReviewPanel: View {
     @EnvironmentObject var store: ReviewStore
     var embedded = false
     @State private var severityFilter: Severity?
-    @State private var confirmPost = false
 
     private var visible: [AnchoredIssue] {
         store.anchoredIssues.filter { severityFilter == nil || $0.issue.severity == severityFilter }
@@ -18,13 +17,9 @@ struct IssueReviewPanel: View {
         if embedded {
             content
         } else {
-            VStack(spacing: 0) {
-                ScrollView {
-                    content.padding(24).frame(maxWidth: 900, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Divider()
-                actionBar.padding(.horizontal, 24).padding(.vertical, 10)
+            ScrollView {
+                content.padding(24).frame(maxWidth: 900, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -41,7 +36,6 @@ struct IssueReviewPanel: View {
             ForEach(visible) { item in
                 IssueSelectRow(item: item)
             }
-            if embedded && !store.anchoredIssues.isEmpty { actionBar.padding(.top, 4) }
         }
     }
 
@@ -73,7 +67,15 @@ struct IssueReviewPanel: View {
         !visible.isEmpty && visible.allSatisfy { store.selectedIssueIds.contains($0.id) }
     }
 
-    private var actionBar: some View {
+}
+
+/// Bottom bar of the review pane in every view mode (설명 · 리뷰 · 통합): posts the selected issues,
+/// or just a main comment / approval, as a PR review.
+struct PRCommentBar: View {
+    @EnvironmentObject var store: ReviewStore
+    @State private var confirmPost = false
+
+    var body: some View {
         let selected = store.selectedItems
         let inline = selected.filter { store.isInline($0) }.count
         return VStack(alignment: .leading, spacing: 6) {

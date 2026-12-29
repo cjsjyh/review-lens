@@ -49,6 +49,8 @@ struct ReviewView: View {
             default:
                 if store.viewMode == .review { IssueReviewPanel() } else { SummaryView() }
             }
+            Divider()
+            PRCommentBar().padding(.horizontal, 24).padding(.vertical, 10)
         }
     }
 
