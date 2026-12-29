@@ -72,6 +72,8 @@ final class ReviewStore: ObservableObject {
     // Input / diff
     @Published var input: ReviewInput? { didSet { syntaxCache = [:] } }
     @Published var isLoadingDiff = false
+    /// Waiting its turn in a sequential batch: the PR URL it will review.
+    @Published var queuedURL: String?
 
     /// Syntax tokens per hunk id → line id. Not published: filled lazily while rendering.
     private var syntaxCache: [String: [Int: [SyntaxToken]]] = [:]
@@ -143,6 +145,7 @@ final class ReviewStore: ObservableObject {
 
     private(set) var sessionId: String?
     private var analysisTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
     private var chatTask: Task<Void, Never>?
 
     // Derived lookups, rebuilt when the result changes.
@@ -157,6 +160,7 @@ final class ReviewStore: ObservableObject {
 
     /// Tab title; shows progress so running tabs are easy to spot.
     var tabTitle: String {
+        if let queuedURL { return "대기 중: " + Self.shortPRLabel(queuedURL) }
         guard let input else { return isLoadingDiff ? "불러오는 중…" : "새 리뷰" }
         let mark = isAnalyzing ? "⏳ " : (isAsking ? "💬 " : "")
         return mark + input.title
@@ -164,12 +168,21 @@ final class ReviewStore: ObservableObject {
 
     /// Short label for the tab bar (status is shown as an icon there).
     var tabLabel: String {
+        if let queuedURL { return Self.shortPRLabel(queuedURL) }
         guard let input else { return isLoadingDiff ? "불러오는 중…" : "새 리뷰" }
         return input.title
     }
 
+    /// "repo#123" for a PR URL, else the URL itself.
+    static func shortPRLabel(_ url: String) -> String {
+        guard let ref = PRReference.parse(url) else { return url }
+        return "\(ref.repo)#\(ref.number)"
+    }
+
     /// Stops running Claude processes (tab closed).
     func shutdown() {
+        queuedURL = nil
+        loadTask?.cancel()
         analysisTask?.cancel()
         chatTask?.cancel()
         saveNow()
@@ -178,12 +191,16 @@ final class ReviewStore: ObservableObject {
 
     // MARK: - Flow
 
-    func start(_ source: ReviewSource) {
+    @discardableResult
+    func start(_ source: ReviewSource) -> Task<Void, Never> {
         reset()
+        queuedURL = nil
         isLoadingDiff = true
-        Task {
+        loadTask?.cancel()
+        let task = Task {
             do {
                 let loaded = try await DiffLoader.load(source)
+                guard !Task.isCancelled else { isLoadingDiff = false; return }   // tab closed meanwhile
                 input = loaded
                 currentRecordId = UUID()
                 isLoadingDiff = false
@@ -194,6 +211,15 @@ final class ReviewStore: ObservableObject {
                 loadError = error.localizedDescription
             }
         }
+        loadTask = task
+        return task
+    }
+
+    /// Starts a review and returns once loading and the first analysis have finished, failed or been
+    /// cancelled (e.g. the tab was closed). Used to run a batch one review at a time.
+    func startAndWait(_ source: ReviewSource) async {
+        await start(source).value
+        await analysisTask?.value
     }
 
     /// Re-fetches the PR / branch diff, then analyzes it. If the head commit or diff changed, the old

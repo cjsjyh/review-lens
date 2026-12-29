@@ -74,11 +74,28 @@ struct RootView: View {
     @EnvironmentObject var store: ReviewStore
 
     var body: some View {
-        if store.input == nil {
+        if let url = store.queuedURL {
+            QueuedView(url: url)
+        } else if store.input == nil {
             StartView()
         } else {
             ReviewView()
         }
+    }
+}
+
+/// A tab waiting its turn in a sequential batch.
+private struct QueuedView: View {
+    let url: String
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "clock").font(.system(size: 36)).foregroundStyle(.secondary)
+            Text("대기 중").font(.title2.bold())
+            Text(url).foregroundStyle(.secondary).textSelection(.enabled)
+            Text("앞선 리뷰가 끝나면 자동으로 시작합니다. 탭을 닫으면 건너뜁니다.").font(.callout).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

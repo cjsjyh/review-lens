@@ -4,7 +4,11 @@ GUI로 코드 리뷰를 돕는 macOS 앱. 변경사항을 설명해주고, 문�
 
 ## 기능
 
-1. **입력**: PR 주소(GitHub / GitHub Enterprise) 또는 로컬 저장소의 base·target 브랜치 → `gh pr diff` / `git diff base...target` 으로 변경사항 로드
+1. **입력**: 세 가지 방식 중 고릅니다. 변경사항은 `gh pr diff` / `git diff base...target` 으로 불러옵니다.
+   - `PR 주소`: PR 주소(GitHub / GitHub Enterprise)를 한 줄에 하나씩 입력합니다. 여러 개를 넣으면 PR마다 탭이 열립니다.
+   - `PR 선택`: 저장소(`owner/repo`, 사내 GitHub은 `host/owner/repo` 또는 저장소 주소)를 입력하면 최근 열린 PR 10개를 불러옵니다. "더 불러오기"로 10개씩 더 가져오고, 체크박스로 리뷰할 PR을 고릅니다. 입력한 저장소는 다음 실행 때도 남아 있습니다.
+   - `브랜치 비교`: 로컬 저장소의 base·target 브랜치를 비교합니다.
+   - PR을 여러 개 고르면 실행 방식을 정합니다. `동시에 (병렬)`는 모두 한 번에 분석하고, `하나씩 (순차)`는 앞 리뷰가 끝나면 다음을 시작합니다. 순차일 때 차례를 기다리는 탭은 시계 아이콘으로 표시되고, 닫으면 건너뜁니다.
 2. **PR 전체 설명**: 개요, 핵심 변경, 리뷰 포인트, 전체 위험도
 3. **코드 동작 설명**: diff의 각 hunk 바로 위에 Claude의 설명 표시
 4. **잠재적 문제**: 문제가 될 줄에 표시 + 영향/제안. 변경 범위 밖(호출부 등)의 문제는 개요에 "변경 범위 밖"으로 표시
@@ -34,7 +38,7 @@ GUI로 코드 리뷰를 돕는 macOS 앱. 변경사항을 설명해주고, 문�
 | ⌘J | Claude 질문 창 접기/펼치기 |
 | ⌃⌘S | 파일 목록 접기/펼치기 |
 | ⇧⌘↩ | 현재 파일 확인 완료 → 다음 파일 |
-| ⌘↩ | 질문 전송 |
+| ⌘↩ | 질문 전송 · PR 주소 모드에서 리뷰 시작 (입력창의 ↩는 줄바꿈) |
 | ⇧↩ | 질문 입력 중 줄바꿈 |
 
 모델은 기본(Claude Code 설정) · Fable · Opus · Sonnet · Haiku 중 선택합니다.
@@ -58,7 +62,7 @@ xattr -dr com.apple.quarantine /Applications/ReviewLens.app
 | macOS 14 이상 | 실행 | |
 | Xcode Command Line Tools (Swift 5.10+) | 빌드 (Xcode 앱은 필요 없음) | `xcode-select --install` · 확인: `swift --version` |
 | Claude Code CLI (`claude`), 로그인된 상태 | 분석·질문 (별도 API 키 불필요) | https://claude.com/claude-code · 확인: `claude --version` |
-| GitHub CLI (`gh`), 로그인된 상태 | PR 주소 모드, PR 코멘트 등록 | `brew install gh` · `gh auth login --hostname <host>` · 확인: `gh auth status` |
+| GitHub CLI (`gh`), 로그인된 상태 | PR 주소 · PR 선택 모드, PR 코멘트 등록 | `brew install gh` · `gh auth login --hostname <host>` · 확인: `gh auth status` |
 | git | 브랜치 비교 모드 | macOS 기본 포함 |
 
 앱은 터미널에 로그인된 `gh` / `claude` 계정을 그대로 사용합니다. Finder에서 실행하면 `~/.zshrc` 의 환경변수(`GH_TOKEN`, `ANTHROPIC_API_KEY` 등)는 적용되지 않으니, `gh auth login` 과 Claude Code 로그인으로 인증해 두세요.

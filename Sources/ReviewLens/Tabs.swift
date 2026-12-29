@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ReviewCore
 
 /// The tabs of one window. Each tab is an independent ReviewStore, so reviews run side by side.
 @MainActor
@@ -29,6 +30,31 @@ final class TabsModel: ObservableObject {
 
     func selectHome() { selectedId = home.id }
 
+    /// Opens one tab per PR and reviews them all at once (`parallel`) or one after another. In
+    /// sequential mode the later tabs wait as "queued"; closing one skips it. Started from an empty
+    /// (non-home) tab, that tab takes the first PR.
+    func startBatch(urls: [String], repoPath: String?, parallel: Bool, from origin: ReviewStore) {
+        guard !urls.isEmpty else { return }
+        let reuse = !isHome(origin)
+        let stores = (reuse ? [origin] : []) + (0..<(urls.count - (reuse ? 1 : 0))).map { _ in ReviewStore() }
+        let insertAt = (tabs.firstIndex { $0.id == origin.id } ?? tabs.count - 1) + 1
+        tabs.insert(contentsOf: reuse ? Array(stores.dropFirst()) : stores, at: min(insertAt, tabs.count))
+        selectedId = stores[0].id
+        let sources = urls.map { ReviewSource.pullRequest(url: $0, repoPath: repoPath) }
+        if parallel {
+            for (store, source) in zip(stores, sources) { store.start(source) }
+            return
+        }
+        for (store, url) in zip(stores, urls) { store.queuedURL = url }
+        Task {
+            for (store, source) in zip(stores, sources) {
+                // Skip tabs closed or reused for something else while waiting.
+                guard store.queuedURL != nil, tabs.contains(where: { $0.id == store.id }) else { continue }
+                await store.startAndWait(source)
+            }
+        }
+    }
+
     var selected: ReviewStore { tabs.first { $0.id == selectedId } ?? tabs[0] }
 
     func newTab() {
@@ -54,7 +80,7 @@ final class TabsModel: ObservableObject {
     /// Asks first if the tab is still working.
     func requestClose(_ s: ReviewStore) {
         guard !isHome(s) else { return }
-        if s.isAnalyzing || s.isAsking || s.isLoadingDiff || s.isPosting { pendingClose = s } else { close(s) }
+        if s.isAnalyzing || s.isAsking || s.isLoadingDiff || s.isPosting { pendingClose = s } else { close(s) }   // a queued tab closes without asking
     }
 
     func close(_ s: ReviewStore) {
@@ -168,7 +194,7 @@ private struct TabButton: View {
         .contentShape(Rectangle())
         .onTapGesture { tabs.select(store) }
         .onHover { hovering = $0 }
-        .tooltip(store.input?.title ?? "새 리뷰")
+        .tooltip(store.input?.title ?? store.queuedURL.map { "대기 중: \($0)" } ?? "새 리뷰")
         .contextMenu {
             Button("탭 닫기") { tabs.requestClose(store) }
             Button("다른 탭 모두 닫기") {
@@ -180,6 +206,8 @@ private struct TabButton: View {
     @ViewBuilder private var statusIcon: some View {
         if store.isAnalyzing || store.isLoadingDiff {
             ProgressView().controlSize(.mini)
+        } else if store.queuedURL != nil {
+            Image(systemName: "clock").foregroundStyle(.secondary)
         } else if store.isAsking {
             Image(systemName: "ellipsis.bubble").foregroundStyle(.purple)
         } else if store.analysisError != nil {
