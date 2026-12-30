@@ -70,7 +70,13 @@ final class ReviewStore: ObservableObject {
     let id = UUID()
 
     // Input / diff
-    @Published var input: ReviewInput? { didSet { syntaxCache = [:] } }
+    @Published var input: ReviewInput? {
+        didSet {
+            syntaxCache = [:]
+            fileContexts = [:]; contextTokens = [:]; contextRequested = []; gapExpansion = [:]
+            contextGeneration += 1
+        }
+    }
     @Published var isLoadingDiff = false
     /// Waiting its turn in a sequential batch: the PR URL it will review.
     @Published var queuedURL: String?
@@ -95,6 +101,67 @@ final class ReviewStore: ObservableObject {
         syntaxCache[hunk.id] = out
         return out
     }
+
+    // Code around the hunks, shown on demand.
+    struct GapExpansion: Equatable {
+        var top = 0       // lines revealed below the hunk above the gap
+        var bottom = 0    // lines revealed above the hunk below the gap
+    }
+    static let expandStep = 20
+    /// Head version of each changed file, by file id. Missing when it could not be fetched.
+    @Published private(set) var fileContexts: [Int: FileContext] = [:]
+    @Published private(set) var gapExpansion: [String: GapExpansion] = [:]
+    /// Changes whenever the diff does, so views know to ask for the file again.
+    private(set) var contextGeneration = 0
+    private var contextRequested: Set<Int> = []
+    private var contextTokens: [Int: [[SyntaxToken]]] = [:]
+
+    /// Fetches the whole file once so the code above, between and below its hunks can be expanded.
+    func loadContext(for file: DiffFile) {
+        guard let input, FileContentLoader.canExpand(file), contextRequested.insert(file.id).inserted else { return }
+        let generation = contextGeneration
+        Task {
+            guard let lines = await FileContentLoader.headLines(of: file, input: input) else { return }
+            let built = await Task.detached { () -> (FileContext, [[SyntaxToken]])? in
+                guard let context = FileContext(file: file, lines: lines) else { return nil }
+                let tokens = SyntaxLanguage.forPath(file.path).map { SyntaxHighlighter.highlight(lines: lines, language: $0) }
+                return (context, tokens ?? [])
+            }.value
+            guard let built, generation == contextGeneration else { return }
+            contextTokens[file.id] = built.1
+            fileContexts[file.id] = built.0
+        }
+    }
+
+    func contextTokens(fileId: Int, newLine: Int) -> [SyntaxToken] {
+        guard let tokens = contextTokens[fileId], newLine >= 1, newLine <= tokens.count else { return [] }
+        return tokens[newLine - 1]
+    }
+
+    /// How many lines of `gap` are shown at its top and bottom.
+    func expansion(of gap: ContextGap) -> GapExpansion {
+        var e = gapExpansion[gap.id] ?? GapExpansion()
+        e.top = min(e.top, gap.count)
+        e.bottom = min(e.bottom, gap.count - e.top)
+        return e
+    }
+
+    /// Continues the code downward from the hunk above the gap.
+    func expandDown(_ gap: ContextGap) {
+        var e = expansion(of: gap); e.top += Self.expandStep; gapExpansion[gap.id] = e
+    }
+
+    /// Continues the code upward from the hunk below the gap.
+    func expandUp(_ gap: ContextGap) {
+        var e = expansion(of: gap); e.bottom += Self.expandStep; gapExpansion[gap.id] = e
+    }
+
+    func expandAll(_ gap: ContextGap) {
+        var e = expansion(of: gap)
+        if gap.hasHunkBelow { e.bottom = gap.count - e.top } else { e.top = gap.count }
+        gapExpansion[gap.id] = e
+    }
+
     @Published var loadError: String?
 
     // Analysis

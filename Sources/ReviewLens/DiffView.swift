@@ -13,6 +13,8 @@ struct FileDiffView: View {
         case note(Hunk)
         case line(Hunk, DiffLine, hasIssue: Severity?)
         case issue(ReviewIssue)
+        case gap(ContextGap, hidden: Int)
+        case contextLine(DiffLine)
 
         var id: String {
             switch self {
@@ -21,7 +23,27 @@ struct FileDiffView: View {
             case .note(let h): return "note-\(h.id)"
             case .line(let h, let l, _): return "\(h.id)-\(l.id)"
             case .issue(let i): return "issue-\(i.id)"
+            case .gap(let g, _): return g.id
+            case .contextLine(let l): return "ctx-\(l.id)"
             }
+        }
+    }
+
+    /// Rows for a gap's revealed lines and, while some stay hidden, its expander. `part` picks the lines
+    /// that continue the hunk above (.top) or lead into the hunk below (.bottom).
+    private enum GapPart { case top, bottom }
+
+    private func gapRows(_ gap: ContextGap?, _ part: GapPart, in context: FileContext?) -> [Row] {
+        guard let gap, let context else { return [] }
+        let e = store.expansion(of: gap)
+        switch part {
+        case .top:
+            var rows: [Row] = (0..<e.top).map { .contextLine(context.line(gap.newRange.lowerBound + $0, in: gap)) }
+            let hidden = gap.count - e.top - e.bottom
+            if hidden > 0 { rows.append(.gap(gap, hidden: hidden)) }
+            return rows
+        case .bottom:
+            return (0..<e.bottom).map { .contextLine(context.line(gap.newRange.upperBound - e.bottom + 1 + $0, in: gap)) }
         }
     }
 
@@ -29,10 +51,14 @@ struct FileDiffView: View {
         let showNotes = store.viewMode.showsExplanations
         let showIssues = store.viewMode.showsIssues
         var rows: [Row] = showIssues ? (store.issuesByFile[file.id] ?? []).map { .fileIssue($0) } : []
+        let context = store.fileContexts[file.id]
         for h in file.hunks {
+            let gap = context?.gapAbove[h.id]
+            rows += gapRows(gap, .top, in: context)
             rows.append(.hunkHeader(h))
             if showNotes { rows.append(.note(h)) }
             if showIssues { for i in store.issuesByHunk[h.id] ?? [] { rows.append(.issue(i)) } }
+            rows += gapRows(gap, .bottom, in: context)
             let lineIssues = showIssues ? (store.issuesByLine[h.id] ?? [:]) : [:]
             for l in h.lines {
                 let issues = lineIssues[l.id] ?? []
@@ -40,6 +66,7 @@ struct FileDiffView: View {
                 for i in issues { rows.append(.issue(i)) }
             }
         }
+        rows += gapRows(context?.trailing, .top, in: context)
         return rows
     }
 
@@ -74,6 +101,7 @@ struct FileDiffView: View {
                 }
             }
         }
+        .task(id: "\(file.id)-\(store.contextGeneration)") { store.loadContext(for: file) }
     }
 
     private var header: some View {
@@ -125,7 +153,49 @@ struct FileDiffView: View {
             HunkNoteView(hunk: h, file: file, note: store.notesByHunk[h.id], analyzing: store.isAnalyzing)
         case .line(let h, let l, let sev):
             LineRow(line: l, issueSeverity: sev, tokens: store.syntaxTokens(file: file, hunk: h)[l.id] ?? [])
+        case .gap(let g, let hidden):
+            GapRow(gap: g, hidden: hidden)
+        case .contextLine(let l):
+            LineRow(line: l, issueSeverity: nil, tokens: store.contextTokens(fileId: file.id, newLine: l.id))
         }
+    }
+}
+
+/// Stands in for unchanged code the diff leaves out, with buttons to reveal it.
+struct GapRow: View {
+    @EnvironmentObject var store: ReviewStore
+    let gap: ContextGap
+    let hidden: Int
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "ellipsis").foregroundStyle(.tertiary)
+            Text("변경 없는 코드 \(hidden)줄").foregroundStyle(.secondary)
+            if hidden > ReviewStore.expandStep {
+                if gap.hasHunkAbove {
+                    Button { store.expandDown(gap) } label: {
+                        Label("아래로 \(ReviewStore.expandStep)줄", systemImage: "chevron.down")
+                    }
+                    .tooltip("위 변경 부분에 이어지는 코드를 더 봅니다")
+                }
+                if gap.hasHunkBelow {
+                    Button { store.expandUp(gap) } label: {
+                        Label("위로 \(ReviewStore.expandStep)줄", systemImage: "chevron.up")
+                    }
+                    .tooltip("아래 변경 부분 바로 앞의 코드를 더 봅니다")
+                }
+            }
+            Button { store.expandAll(gap) } label: {
+                Label("모두 펼치기", systemImage: "arrow.up.and.down")
+            }
+            Spacer()
+        }
+        .font(.caption)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 14).padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .background(Color.gray.opacity(0.08))
+        .padding(.top, 6)
     }
 }
 
