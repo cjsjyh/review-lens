@@ -25,6 +25,8 @@ struct StartView: View {
     @State private var isLoadingPRs = false
     @State private var prListError: String?
     @State private var selectedPRs: Set<String> = []   // PR URLs
+    @State private var approvalFilter: PRApproval?     // nil = any
+    @State private var assigneeFilter = AssigneeFilter.any
 
 
     var body: some View {
@@ -224,18 +226,78 @@ struct StartView: View {
 
     // MARK: - PR 선택
 
+    enum AssigneeFilter: Hashable {
+        case any, none, login(String)
+    }
+
+    /// Assignees of the loaded PRs, for the filter menu.
+    private var assigneeLogins: [String] {
+        Set(prList.flatMap(\.assigneeLogins)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// The assignee filter in effect: a login that is no longer in the list (other repo, refreshed) counts as "any".
+    private var activeAssigneeFilter: AssigneeFilter {
+        if case .login(let l) = assigneeFilter, !assigneeLogins.contains(l) { return .any }
+        return assigneeFilter
+    }
+
+    private var isFilteringPRs: Bool { approvalFilter != nil || activeAssigneeFilter != .any }
+
+    /// Loaded PRs that pass the filters. Selection and "start" only ever act on these.
+    private var visiblePRs: [PRSummary] {
+        let assignee = activeAssigneeFilter
+        return prList.filter { pr in
+            if let approvalFilter, pr.approval != approvalFilter { return false }
+            switch assignee {
+            case .any: return true
+            case .none: return pr.assigneeLogins.isEmpty
+            case .login(let l): return pr.assigneeLogins.contains(l)
+            }
+        }
+    }
+
+    private var prFilterBar: some View {
+        HStack(spacing: 8) {
+            Picker("승인 상태", selection: $approvalFilter) {
+                Text("승인 상태: 전체").tag(PRApproval?.none)
+                Divider()
+                ForEach(PRApproval.allCases, id: \.self) { Text($0.label).tag(PRApproval?.some($0)) }
+            }
+            .tooltip("승인됨: 리뷰어가 Approve한 PR · 변경 요청: Request changes를 받은 PR · 승인 전: 그 외")
+            Picker("담당자", selection: Binding(get: { activeAssigneeFilter }, set: { assigneeFilter = $0 })) {
+                Text("담당자: 전체").tag(AssigneeFilter.any)
+                Text("담당자 없음").tag(AssigneeFilter.none)
+                if !assigneeLogins.isEmpty { Divider() }
+                ForEach(assigneeLogins, id: \.self) { Text(verbatim: $0).tag(AssigneeFilter.login($0)) }
+            }
+            .tooltip("PR의 Assignee로 거릅니다")
+            if isFilteringPRs {
+                Button("필터 해제") { approvalFilter = nil; assigneeFilter = .any }.buttonStyle(.link)
+            }
+            Spacer()
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .fixedSize(horizontal: false, vertical: true)
+        .controlSize(.small)
+    }
+
     private var prListSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("열린 PR")
                 if !prList.isEmpty {
-                    Text("\(selectedPRs.count)/\(prList.count) 선택").font(.caption).foregroundStyle(.secondary)
+                    Text(isFilteringPRs
+                         ? "\(selectedPRURLs.count)/\(visiblePRs.count) 선택 · 전체 \(prList.count)개 중"
+                         : "\(selectedPRURLs.count)/\(prList.count) 선택")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if isLoadingPRs { ProgressView().controlSize(.small) }
-                if !prList.isEmpty {
+                if !visiblePRs.isEmpty {
                     Button(allPRsSelected ? "선택 해제" : "모두 선택") {
-                        selectedPRs = allPRsSelected ? [] : Set(prList.map(\.url))
+                        let urls = visiblePRs.map(\.url)
+                        if allPRsSelected { selectedPRs.subtract(urls) } else { selectedPRs.formUnion(urls) }
                     }
                     .buttonStyle(.link)
                 }
@@ -247,6 +309,7 @@ struct StartView: View {
             if let prListError {
                 Text(prListError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
+            if !prList.isEmpty { prFilterBar }
             if prList.isEmpty {
                 Text(prListPlaceholder)
                     .font(.callout).foregroundStyle(.secondary)
@@ -254,7 +317,14 @@ struct StartView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(prList) { pr in prRow(pr) }
+                        ForEach(visiblePRs) { pr in prRow(pr) }
+                        if visiblePRs.isEmpty {
+                            Text(prList.count >= prListLimit
+                                 ? "불러온 PR \(prList.count)개 중에는 조건에 맞는 PR이 없습니다. 더 불러와 보세요."
+                                 : "조건에 맞는 PR이 없습니다.")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity).padding(.vertical, 20)
+                        }
                         if prList.count >= prListLimit {
                             Button {
                                 Task { await loadPRs(limit: prListLimit + Self.prPageSize) }
@@ -289,8 +359,14 @@ struct StartView: View {
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(Capsule().strokeBorder(Color.secondary.opacity(0.5)))
                     }
+                    if pr.approval != .pending {
+                        Label(pr.approval.label, systemImage: pr.approval == .approved ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .font(.caption2).foregroundStyle(pr.approval == .approved ? .green : .orange)
+                            .fixedSize()
+                    }
                 }
-                Text(verbatim: "\(pr.author?.login ?? "?") · \(pr.headRefName) · \(pr.updatedAt.formatted(.relative(presentation: .named)))")
+                Text(verbatim: "\(pr.author?.login ?? "?") · \(pr.headRefName) · \(pr.updatedAt.formatted(.relative(presentation: .named)))"
+                     + (pr.assigneeLogins.isEmpty ? "" : " · 담당 " + pr.assigneeLogins.joined(separator: ", ")))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -301,7 +377,7 @@ struct StartView: View {
         .tooltip(pr.url)
     }
 
-    private var allPRsSelected: Bool { !prList.isEmpty && prList.allSatisfy { selectedPRs.contains($0.url) } }
+    private var allPRsSelected: Bool { !visiblePRs.isEmpty && visiblePRs.allSatisfy { selectedPRs.contains($0.url) } }
 
     private var prListPlaceholder: String {
         if isLoadingPRs { return "PR 목록을 불러오는 중…" }
@@ -310,8 +386,8 @@ struct StartView: View {
         return prListError == nil ? "열린 PR이 없습니다." : ""
     }
 
-    /// Selected PRs in list order (newest first).
-    private var selectedPRURLs: [String] { prList.map(\.url).filter(selectedPRs.contains) }
+    /// Selected PRs in list order (newest first). A pick hidden by the filters is not reviewed.
+    private var selectedPRURLs: [String] { visiblePRs.map(\.url).filter(selectedPRs.contains) }
 
     private func loadPRs(limit: Int) async {
         guard let repo = RepoReference.parse(prListRepo) else {

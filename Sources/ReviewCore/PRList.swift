@@ -26,8 +26,21 @@ public struct RepoReference: Equatable, Sendable {
     public var ghRepoArg: String { host == "github.com" ? "\(owner)/\(repo)" : "\(host)/\(owner)/\(repo)" }
 }
 
+/// Where a PR stands with its reviewers.
+public enum PRApproval: String, CaseIterable, Sendable {
+    case approved, changesRequested, pending
+
+    public var label: String {
+        switch self { case .approved: return "승인됨"; case .changesRequested: return "변경 요청"; case .pending: return "승인 전" }
+    }
+}
+
 public struct PRSummary: Identifiable, Hashable, Sendable, Decodable {
     public struct Author: Hashable, Sendable, Decodable { public let login: String }
+    public struct Review: Hashable, Sendable, Decodable {
+        public let author: Author?
+        public let state: String
+    }
     public let number: Int
     public let title: String
     public let url: String
@@ -35,7 +48,26 @@ public struct PRSummary: Identifiable, Hashable, Sendable, Decodable {
     public let headRefName: String
     public let isDraft: Bool
     public let updatedAt: Date
+    public let assignees: [Author]?
+    public let reviewDecision: String?
+    public let latestReviews: [Review]?
     public var id: String { url }
+
+    public var assigneeLogins: [String] { (assignees ?? []).map(\.login) }
+
+    /// GitHub's own decision when the branch requires reviews; otherwise worked out from each
+    /// reviewer's latest review, since GitHub leaves the decision empty there.
+    public var approval: PRApproval {
+        switch reviewDecision {
+        case "APPROVED": return .approved
+        case "CHANGES_REQUESTED": return .changesRequested
+        case "REVIEW_REQUIRED": return .pending
+        default:
+            let states = Set((latestReviews ?? []).map(\.state))
+            if states.contains("CHANGES_REQUESTED") { return .changesRequested }
+            return states.contains("APPROVED") ? .approved : .pending
+        }
+    }
 }
 
 public enum PRList {
@@ -45,7 +77,7 @@ public enum PRList {
         let env = repo.host == "github.com" ? [:] : ["GH_HOST": repo.host]
         let json = try await Shell.check("gh", [
             "pr", "list", "--repo", repo.ghRepoArg, "--state", "open", "--limit", String(limit),
-            "--json", "number,title,url,author,headRefName,isDraft,updatedAt",
+            "--json", "number,title,url,author,headRefName,isDraft,updatedAt,assignees,reviewDecision,latestReviews",
         ], extraEnv: env)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
