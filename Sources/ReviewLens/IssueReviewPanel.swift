@@ -53,6 +53,13 @@ struct IssueReviewPanel: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
+                Button(allVisibleCollapsed ? "모두 펼치기" : "모두 접기") {
+                    let ids = Set(visible.map(\.id))
+                    if allVisibleCollapsed { store.collapsedIssueIds.subtract(ids) } else { store.collapsedIssueIds.formUnion(ids) }
+                }
+                .buttonStyle(.borderless)
+                .disabled(visible.isEmpty)
+                .tooltip(allVisibleCollapsed ? "보이는 문제사항의 내용을 모두 펼치기" : "보이는 문제사항을 제목만 남기고 모두 접기")
                 Button(allVisibleSelected ? "선택 해제" : "전체 선택") {
                     let ids = Set(visible.map(\.id))
                     if allVisibleSelected { store.selectedIssueIds.subtract(ids) } else { store.selectedIssueIds.formUnion(ids) }
@@ -61,6 +68,10 @@ struct IssueReviewPanel: View {
                 .tooltip(allVisibleSelected ? "보이는 문제사항 선택 해제" : "보이는 문제사항 모두 선택")
             }
         }
+    }
+
+    private var allVisibleCollapsed: Bool {
+        !visible.isEmpty && visible.allSatisfy { store.collapsedIssueIds.contains($0.id) }
     }
 
     private var allVisibleSelected: Bool {
@@ -146,11 +157,17 @@ struct IssueSelectRow: View {
         Binding(get: { store.commentBody(for: item.issue) }, set: { store.commentDrafts[item.id] = $0 })
     }
 
+    private var isCollapsed: Bool { store.collapsedIssueIds.contains(item.id) }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Toggle("", isOn: isSelected).toggleStyle(.checkbox).labelsHidden().padding(.top, 10)
             VStack(alignment: .leading, spacing: 6) {
-                IssueCard(issue: item.issue, location: locationText) { store.navigate(to: item) }
+                IssueCard(issue: item.issue, location: locationText, onOpen: { store.navigate(to: item) },
+                          collapsed: isCollapsed) {
+                    if isCollapsed { store.collapsedIssueIds.remove(item.id) } else { store.collapsedIssueIds.insert(item.id) }
+                }
+                if !isCollapsed {
                 HStack(spacing: 8) {
                     if store.postedIssueIds.contains(item.id) {
                         Label("등록됨", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
@@ -175,6 +192,7 @@ struct IssueSelectRow: View {
                             .buttonStyle(.borderless).font(.caption)
                             .tooltip("편집한 내용을 버리고 자동 생성된 코멘트로 되돌리기")
                     }
+                }
                 }
             }
         }

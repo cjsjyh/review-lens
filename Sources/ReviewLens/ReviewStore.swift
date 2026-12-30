@@ -184,6 +184,8 @@ final class ReviewStore: ObservableObject {
 
     // PR comments
     @Published var selectedIssueIds: Set<String> = []
+    /// Issues folded down to their title line in the issue list.
+    @Published var collapsedIssueIds: Set<String> = []
     @Published var commentDrafts: [String: String] = [:] { didSet { scheduleSave() } }
     @Published var postedIssueIds: Set<String> = []
     @Published var isPosting = false
@@ -341,6 +343,7 @@ final class ReviewStore: ObservableObject {
                 self.result = res
                 self.sessionId = sid
                 self.selectedIssueIds = []
+                self.collapsedIssueIds = []
                 self.commentDrafts = [:]
                 self.reviewBodyDraft = nil
                 self.rebuildIndex()

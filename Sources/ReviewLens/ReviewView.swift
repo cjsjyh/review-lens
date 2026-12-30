@@ -17,6 +17,7 @@ struct ReviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             ReviewHeader(showSidebar: $showSidebar)
+                .zIndex(1)   // its "copied" notice hangs over the panes below
             Divider()
             GeometryReader { geo in
                 let w = paneWidths(total: geo.size.width)
@@ -126,6 +127,9 @@ struct ReviewHeader: View {
     @EnvironmentObject var tabs: TabsModel
     @Binding var showSidebar: Bool
     @Environment(\.openURL) private var openURL
+    /// Branch name just copied, shown in a notice for a moment.
+    @State private var copiedBranch: String?
+    @State private var copyNoticeId = 0
 
     var body: some View {
         HStack(spacing: 12) {
@@ -137,10 +141,15 @@ struct ReviewHeader: View {
                 if let input = store.input {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(input.title).font(.headline).lineLimit(1).truncationMode(.tail)
-                        Text("\(input.baseRef) ← \(input.headRef) · 파일 \(input.files.count)개")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            .tooltip(input.title)
+                        HStack(spacing: 4) {
+                            branchButton(input.baseRef, role: "base")
+                            Text("←")
+                            branchButton(input.headRef, role: "target")
+                            Text("· 파일 \(input.files.count)개").lineLimit(1).fixedSize()
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
                     }
-                    .tooltip(input.title)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -173,6 +182,38 @@ struct ReviewHeader: View {
         .padding(.horizontal, 12)
         .frame(height: 46)
         .background(.background)
+        .overlay(alignment: .bottomLeading) {
+            if let copiedBranch {
+                Label("브랜치명을 복사했습니다: \(copiedBranch)", systemImage: "checkmark.circle.fill")
+                    .font(.callout).lineLimit(1).truncationMode(.middle)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.25)))
+                    .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                    .padding(.leading, 50)
+                    .alignmentGuide(.bottom) { $0[.top] - 6 }   // just below the header
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    /// A branch name in the header; a click copies it and shows a short notice.
+    private func branchButton(_ name: String, role: String) -> some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(name, forType: .string)
+            copyNoticeId += 1
+            let id = copyNoticeId
+            withAnimation { copiedBranch = name }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                if copyNoticeId == id { withAnimation { copiedBranch = nil } }
+            }
+        } label: {
+            Text(name).lineLimit(1).truncationMode(.middle).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .tooltip("클릭하면 \(role) 브랜치명 복사: \(name)")
     }
 
     private var refreshHelp: String {
@@ -377,15 +418,27 @@ struct IssueCard: View {
     let issue: ReviewIssue
     var location: String? = nil
     var onOpen: (() -> Void)? = nil
+    /// Folded: only the title line and location. The fold button shows when `onToggleCollapsed` is set.
+    var collapsed = false
+    var onToggleCollapsed: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
+                if let onToggleCollapsed {
+                    Button(action: onToggleCollapsed) {
+                        Image(systemName: "chevron.right")
+                            .rotationEffect(.degrees(collapsed ? 0 : 90))
+                            .frame(width: 12)
+                    }
+                    .buttonStyle(.borderless)
+                    .tooltip(collapsed ? "펼치기" : "접기")
+                }
                 SeverityTag(severity: issue.severity)
                 if let c = issue.category, !c.isEmpty {
                     Text(c).font(.caption).foregroundStyle(.secondary)
                 }
-                Text(issue.title).font(.callout.bold()).textSelection(.enabled)
+                Text(issue.title).font(.callout.bold()).textSelection(.enabled).lineLimit(collapsed ? 1 : nil)
                 Spacer()
                 Button {
                     store.draftQuestion(about: "[\(issue.file)\(issue.line.map { ":\($0)" } ?? "")] \"\(issue.title)\" 문제에 대해: ")
@@ -399,12 +452,14 @@ struct IssueCard: View {
                 .buttonStyle(.plain).foregroundStyle(.blue)
                 .tooltip("이 위치의 diff 열기")
             }
-            Text(issue.description).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let impact = issue.impact, !impact.isEmpty {
-                labeled("영향", impact)
-            }
-            if let s = issue.suggestion, !s.isEmpty {
-                labeled("제안", s)
+            if !collapsed {
+                Text(issue.description).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let impact = issue.impact, !impact.isEmpty {
+                    labeled("영향", impact)
+                }
+                if let s = issue.suggestion, !s.isEmpty {
+                    labeled("제안", s)
+                }
             }
         }
         .padding(10)
